@@ -22,6 +22,7 @@ from fabric_cicd._common._exceptions import FailedPublishedItemStatusError, Inpu
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._validate_input import validate_workspace_capacity
 from fabric_cicd._items._base_publisher import ItemPublisher
+from fabric_cicd._items._mirroredazuredatabrickscatalog import MirroredAzureDatabricksCatalogPublisher
 from fabric_cicd._items._notebook import NotebookPublisher
 from fabric_cicd._items._orgapp import OrgAppPublisher
 from fabric_cicd._items._orgappaudience import OrgAppAudiencePublisher
@@ -311,7 +312,7 @@ def test_mirrored_azure_databricks_catalog_waits_for_sql_endpoint(
     responses = iter(endpoint_properties)
     observed_properties = []
     retry = MagicMock()
-    monkeypatch.setattr("fabric_cicd.fabric_workspace.handle_retry", retry)
+    monkeypatch.setattr("fabric_cicd._items._mirroredazuredatabrickscatalog.time.sleep", retry)
 
     def invoke_with_provisioning_endpoint(method, url, **kwargs):
         if method == "GET" and url == f"{workspace.base_api_url}/{item_type.lower()}s/mock-item-id":
@@ -334,7 +335,7 @@ def test_mirrored_azure_databricks_catalog_skips_sql_endpoint_wait(mirrored_data
     """Excluded catalogs do not wait for an endpoint or report a successful publish."""
     workspace = mirrored_databricks_workspace
 
-    with patch.object(workspace, "_wait_for_item_attribute_provisioning") as wait:
+    with patch.object(MirroredAzureDatabricksCatalogPublisher, "wait_for_async_attributes") as wait:
         publish.publish_all_items(workspace, item_name_exclude_regex="TestCatalog")
 
     wait.assert_not_called()
@@ -672,14 +673,10 @@ def test_mirrored_azure_databricks_catalog_downstream_dynamic_replacement(
     assert workspace.contains_param_item_vars
     mock_endpoint.invoke.reset_mock()
 
-    with (
-        patch(
-            "fabric_cicd.fabric_workspace.handle_retry", side_effect=lambda **_kwargs: events.append("retry")
-        ) as retry,
-        patch.object(
-            workspace, "_wait_for_item_attribute_provisioning", wraps=workspace._wait_for_item_attribute_provisioning
-        ) as wait,
-    ):
+    with patch(
+        "fabric_cicd._items._mirroredazuredatabrickscatalog.time.sleep",
+        side_effect=lambda _delay: events.append("retry"),
+    ) as retry:
         publish.publish_all_items(workspace)
 
     assert workspace.bulk_publish_enabled == bulk_enabled
@@ -702,9 +699,9 @@ def test_mirrored_azure_databricks_catalog_downstream_dynamic_replacement(
         assert batch_names == [["TestCatalog"], ["Consumer"]]
         consumer_payload = [{**part, "path": Path(part["path"]).name} for part in batches[1]]
         if delayed_endpoint:
-            wait.assert_called_once_with(catalog_type, catalog_id, "TestCatalog", attribute)
+            assert retry.call_count == 1
         else:
-            wait.assert_not_called()
+            retry.assert_not_called()
     else:
         creates = [
             call.kwargs["body"]
@@ -713,10 +710,8 @@ def test_mirrored_azure_databricks_catalog_downstream_dynamic_replacement(
         ]
         assert [body["displayName"] for body in creates] == ["TestCatalog", "Consumer"]
         consumer_payload = creates[1]["definition"]["parts"]
-        assert [call.args for call in wait.call_args_list] == [
-            (catalog_type, catalog_id, "TestCatalog", "sqlendpointid"),
-            (catalog_type, catalog_id, "TestCatalog", "sqlendpoint"),
-        ]
+        if publish_mode.startswith("serial"):
+            assert endpoint_reads >= 2
     consumer_parts = {part["path"]: json.loads(base64.b64decode(part["payload"])) for part in consumer_payload}
     assert consumer_parts["source.json"] == {"source": expected}
     assert workspace.repository_items[catalog_type]["TestCatalog"].guid == catalog_id

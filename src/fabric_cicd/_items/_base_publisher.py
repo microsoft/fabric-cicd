@@ -401,15 +401,10 @@ class ItemPublisher(Publisher):
                 # Refresh deployed items and invalidate cached $items.* values between batches
                 if batch_index < len(batches) - 1:
                     # Wait for async attributes needed by later batches before refreshing
-                    provisioning_tasks = (
-                        (item, item_name, attribute_name)
-                        for item_name, item, _publisher in batch_items
-                        for attribute_name in sorted(async_attributes_to_wait_for.get(f"{item.type}.{item_name}", ()))
-                    )
-                    for item, item_name, attribute_name in provisioning_tasks:
-                        fabric_workspace_obj._wait_for_item_attribute_provisioning(
-                            item.type, item.guid, item_name, attribute_name
-                        )
+                    for item_name, item, publisher in batch_items:
+                        attribute_names = sorted(async_attributes_to_wait_for.get(f"{item.type}.{item_name}", ()))
+                        if attribute_names:
+                            publisher.wait_for_async_attributes(item_name, item, attribute_names)
 
                     fabric_workspace_obj._dynamic_var_cache = {
                         k: v for k, v in fabric_workspace_obj._dynamic_var_cache.items() if k.startswith("$workspace.")
@@ -588,6 +583,13 @@ class ItemPublisher(Publisher):
         by the orchestration layer after all items of this type have been published.
         """
         pass
+
+    def wait_for_async_attributes(self, item_name: str, item: Item, attribute_names: list[str]) -> None:
+        """Wait for asynchronously provisioned attributes needed by later bulk publish batches."""
+        for attribute_name in attribute_names:
+            self.fabric_workspace_obj._wait_for_item_attribute_provisioning(
+                item.type, item.guid, item_name, attribute_name
+            )
 
     # endregion
 
