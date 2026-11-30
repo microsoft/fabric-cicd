@@ -11,9 +11,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from fixtures.credentials import DummyTokenCredential
+from requests.exceptions import HTTPError
 
 from fabric_cicd import append_feature_flag, constants, get_supported_feature_flags
-from fabric_cicd._common._exceptions import ParsingError
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._lakehouse import LakehousePublisher, is_data_access_roles_enabled
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -251,30 +251,33 @@ def test_update_uses_update_definition(definition_workspace, mock_endpoint, tmp_
     assert "shortcuts.metadata.json" not in _parts(call["body"])
 
 
-def test_alm_settings_shortcuts_disabled_and_other_settings_preserved(definition_workspace, mock_endpoint, tmp_path):
-    """Shortcuts (and sub-types) are disabled in alm.settings.json; DataAccessRoles setting is preserved."""
+@pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
+@pytest.mark.parametrize("state", ["Enabled", "Disabled"])
+def test_alm_settings_preserved(definition_workspace, mock_endpoint, tmp_path, deployed, state):
+    """Definition publishing excludes shortcut metadata without rewriting ALM settings."""
+    alm_settings = json.dumps(ALM_SETTINGS).replace("Enabled", state)
     _add_lakehouse(
         definition_workspace,
         tmp_path,
-        {".platform": PLATFORM, "lakehouse.metadata.json": {}, "alm.settings.json": ALM_SETTINGS},
-        guid="existing-guid",
+        {
+            ".platform": PLATFORM,
+            "lakehouse.metadata.json": {},
+            "alm.settings.json": alm_settings,
+            "shortcuts.metadata.json": SHORTCUTS,
+        },
+        guid="existing-guid" if deployed else "",
     )
 
     _publish(definition_workspace)
 
-    alm = json.loads(_parts(_definition_call(mock_endpoint)["body"])["alm.settings.json"])
-    assert alm["version"] == "1.0.1"
-    object_types = {obj["name"]: obj for obj in alm["objectTypes"]}
-    assert object_types["Shortcuts"]["state"] == "Disabled"
-    assert all(sub["state"] == "Disabled" for sub in object_types["Shortcuts"]["subObjectTypes"])
-    assert object_types["DataAccessRoles"]["state"] == "Enabled"
+    parts = _parts(_definition_call(mock_endpoint)["body"])
+    assert parts["alm.settings.json"] == alm_settings
+    assert "shortcuts.metadata.json" not in parts
 
 
 @pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
-def test_alm_shortcuts_remain_disabled_after_parameter_replacement(
-    definition_workspace, mock_endpoint, tmp_path, deployed
-):
-    """Enabling roles through parameterization must not re-enable shortcut handling."""
+def test_alm_settings_preserve_parameter_replacements(definition_workspace, mock_endpoint, tmp_path, deployed):
+    """Parameterized ALM settings are published without forced shortcut-state overrides."""
     definition_workspace.environment = "TEST"
     definition_workspace.environment_parameter = {
         "find_replace": [{"find_value": "Disabled", "replace_value": {"TEST": "Enabled"}}]
@@ -298,14 +301,14 @@ def test_alm_shortcuts_remain_disabled_after_parameter_replacement(
     alm = json.loads(parts["alm.settings.json"])
     object_types = {obj["name"]: obj for obj in alm["objectTypes"]}
     assert object_types["DataAccessRoles"]["state"] == "Enabled"
-    assert object_types["Shortcuts"]["state"] == "Disabled"
-    assert all(sub["state"] == "Disabled" for sub in object_types["Shortcuts"]["subObjectTypes"])
+    assert object_types["Shortcuts"]["state"] == "Enabled"
+    assert all(sub["state"] == "Enabled" for sub in object_types["Shortcuts"]["subObjectTypes"])
     assert "shortcuts.metadata.json" not in parts
     assert FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value not in constants.FEATURE_FLAG
 
 
-def test_alm_settings_without_shortcuts_entry_gets_one(definition_workspace, mock_endpoint, tmp_path):
-    """A Disabled Shortcuts entry is added when alm.settings.json does not define one."""
+def test_alm_settings_without_shortcuts_entry_preserved(definition_workspace, mock_endpoint, tmp_path):
+    """No Shortcuts entry is added when alm.settings.json does not define one."""
     _add_lakehouse(
         definition_workspace,
         tmp_path,
@@ -323,34 +326,48 @@ def test_alm_settings_without_shortcuts_entry_gets_one(definition_workspace, moc
 
     alm = json.loads(_parts(_definition_call(mock_endpoint)["body"])["alm.settings.json"])
     object_types = {obj["name"]: obj for obj in alm["objectTypes"]}
-    assert object_types["Shortcuts"] == {"name": "Shortcuts", "state": "Disabled"}
+    assert "Shortcuts" not in object_types
     assert object_types["DataAccessRoles"]["state"] == "Disabled"
 
 
-def test_missing_alm_settings_and_metadata_are_synthesized(definition_workspace, mock_endpoint, tmp_path):
-    """Missing lakehouse.metadata.json and alm.settings.json are added with safe defaults."""
-    _add_lakehouse(definition_workspace, tmp_path, {".platform": PLATFORM, "shortcuts.metadata.json": SHORTCUTS})
+@pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
+def test_missing_metadata_api_error_propagates(definition_workspace, mock_endpoint, tmp_path, deployed):
+    """Missing metadata is sent as-is, leaving validation and failure reporting to Fabric."""
+    _add_lakehouse(
+        definition_workspace,
+        tmp_path,
+        {".platform": PLATFORM, "shortcuts.metadata.json": SHORTCUTS},
+        guid="existing-guid" if deployed else "",
+    )
 
-    _publish(definition_workspace)
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def reject_missing_metadata(method, url, **kwargs):
+        response = original_invoke(method, url, **kwargs)
+        if method == "POST":
+            msg = "Missing required lakehouse.metadata.json"
+            raise HTTPError(msg)
+        return response
+
+    mock_endpoint.invoke.side_effect = reject_missing_metadata
+    with pytest.raises(HTTPError, match="Missing required lakehouse.metadata.json"):
+        _publish(definition_workspace)
 
     parts = _parts(_definition_call(mock_endpoint)["body"])
-    assert set(parts) == {".platform", "lakehouse.metadata.json", "alm.settings.json"}
-    assert json.loads(parts["lakehouse.metadata.json"]) == {}
-    assert json.loads(parts["alm.settings.json"]) == {
-        "version": "1.0.1",
-        "objectTypes": [{"name": "Shortcuts", "state": "Disabled"}],
-    }
+    assert set(parts) == {".platform"}
+    assert not any(c["method"] == "GET" and "/lakehouses/" in c["url"] for c in mock_endpoint.calls)
 
 
-def test_invalid_alm_settings_raises(definition_workspace, tmp_path):
-    """Malformed alm.settings.json raises a parsing error rather than risking shortcut deletion."""
+def test_alm_settings_api_error_propagates(definition_workspace, mock_endpoint, tmp_path):
+    """Fabric validation errors propagate without rewriting ALM settings or masking failures."""
     _add_lakehouse(
         definition_workspace,
         tmp_path,
         {".platform": PLATFORM, "lakehouse.metadata.json": {}, "alm.settings.json": "{not json"},
     )
 
-    with pytest.raises(ParsingError):
+    mock_endpoint.invoke.side_effect = HTTPError("FailedToParseContent: alm.settings.json")
+    with pytest.raises(HTTPError, match="FailedToParseContent"):
         _publish(definition_workspace)
 
 
