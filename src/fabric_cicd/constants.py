@@ -128,7 +128,7 @@ class FeatureFlag(str, Enum):
     ENABLE_LAKEHOUSE_UNPUBLISH = "enable_lakehouse_unpublish"
     """Set to enable the deletion of Lakehouses."""
     ENABLE_LAKEHOUSE_DEFINITION_PUBLISH = "enable_lakehouse_definition_publish"
-    """Set to enable full Lakehouse definition publish; bulk publishing is unaffected (full definition by default)."""
+    """Set to enable full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions."""
     ENABLE_WAREHOUSE_UNPUBLISH = "enable_warehouse_unpublish"
     """Set to enable the deletion of Warehouses."""
     ENABLE_WAREHOUSE_DEFINITION_PUBLISH = "enable_warehouse_definition_publish"
