@@ -131,6 +131,12 @@
     - Referenced items (e.g., Lakehouse, KQL Database, Ontology) that exist in a different workspace will always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
     - Referenced items within the same workspace are automatically re-pointed to the new item in the target workspace.
 
+## Mirrored Azure Databricks Catalog
+
+- **Parameterization:**
+    - Connection IDs, catalog name, and mirroring settings can be parameterized when they differ between environments. See the [Mirrored Azure Databricks Catalog example](../how_to/parameterization.md#mirrored-azure-databricks-catalog).
+- **Connections** are not source controlled. Create the Databricks connection before deployment. If the catalog definition references an ADLS Gen2 storage connection, create that connection too. The deploying identity needs access to all referenced connections.
+
 ## Mirrored Database
 
 - **Parameterization:**
