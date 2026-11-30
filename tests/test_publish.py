@@ -457,6 +457,115 @@ def test_mirrored_azure_databricks_catalog_publish_and_unpublish_order(monkeypat
     assert ItemType.MIRRORED_DATABASE.value not in constants.UNPUBLISH_FLAG_MAPPING
 
 
+def test_publish_semantic_model_with_kql_database_to_empty_workspace(mock_endpoint, temp_workspace_dir, monkeypatch):
+    """Resolve a model's database reference only after its Eventhouse and database are created."""
+    monkeypatch.setattr(constants, "FEATURE_FLAG", {FeatureFlag.DISABLE_WORKSPACE_FOLDER_PUBLISH.value})
+    eventhouse_id = "11111111-1111-1111-1111-111111111111"
+    eventhouse_dir = create_test_item(temp_workspace_dir, None, "TestEventhouse", "Eventhouse", eventhouse_id)
+    database_dir = create_test_item(
+        eventhouse_dir / ".children", None, "TestDatabase", "KQLDatabase", "22222222-2222-2222-2222-222222222222"
+    )
+    (database_dir / "dummy.txt").write_text(json.dumps({"eventhouseId": eventhouse_id}), encoding="utf-8")
+    model_dir = create_test_item(
+        temp_workspace_dir, None, "TestModel", "SemanticModel", "33333333-3333-3333-3333-333333333333"
+    )
+    (model_dir / "dummy.txt").write_text("source-database-id", encoding="utf-8")
+    (temp_workspace_dir / "parameter.yml").write_text(
+        yaml.safe_dump({
+            "find_replace": [
+                {
+                    "find_value": "source-database-id",
+                    "replace_value": {"DEV": "$items.KQLDatabase.TestDatabase.$id"},
+                    "item_type": "SemanticModel",
+                }
+            ]
+        }),
+        encoding="utf-8",
+    )
+    deployed_items = []
+    created_bodies = []
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke_with_created_items(method, url, **kwargs):
+        if method == "GET" and url.endswith("/items"):
+            return {"body": {"value": list(deployed_items)}}
+        if method == "GET" and "/eventhouses/" in url:
+            return {"body": {"properties": {"queryServiceUri": "https://test.kusto.fabric.microsoft.com"}}}
+        if method == "POST" and url.endswith("/items"):
+            body = kwargs["body"]
+            created_bodies.append(body)
+            item_id = f"{len(created_bodies):08d}-aaaa-bbbb-cccc-111111111111"
+            deployed_items.append({
+                "id": item_id,
+                "type": body["type"],
+                "displayName": body["displayName"],
+                "description": body["description"],
+            })
+            return {"body": {"id": item_id}}
+        return original_invoke(method, url, **kwargs)
+
+    mock_endpoint.invoke.side_effect = invoke_with_created_items
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            environment="DEV",
+            item_type_in_scope=["SemanticModel", "KQLDatabase", "Eventhouse"],
+            token_credential=DummyTokenCredential(),
+        )
+        assert workspace.deployed_items == {}
+
+        publish.publish_all_items(workspace)
+
+    assert [body["type"] for body in created_bodies] == ["Eventhouse", "KQLDatabase", "SemanticModel"]
+    database_parts = {part["path"]: part for part in created_bodies[1]["definition"]["parts"]}
+    assert json.loads(base64.b64decode(database_parts["dummy.txt"]["payload"])) == {
+        "eventhouseId": deployed_items[0]["id"]
+    }
+    model_parts = {part["path"]: part for part in created_bodies[2]["definition"]["parts"]}
+    assert base64.b64decode(model_parts["dummy.txt"]["payload"]).decode() == deployed_items[1]["id"]
+
+
+def test_unpublish_kql_database_after_consumers_before_eventhouse(mock_endpoint, temp_workspace_dir, monkeypatch):
+    """Delete orphan models and querysets before their database, then its Eventhouse."""
+    monkeypatch.setattr(
+        constants,
+        "FEATURE_FLAG",
+        {FeatureFlag.ENABLE_EVENTHOUSE_UNPUBLISH.value, FeatureFlag.ENABLE_KQLDATABASE_UNPUBLISH.value},
+    )
+    item_types = ["Eventhouse", "KQLDatabase", "SemanticModel", "KQLQueryset"]
+    deployed_items = {
+        item_type: {"TestItem": MagicMock(guid=f"{index:08d}-aaaa-bbbb-cccc-111111111111")}
+        for index, item_type in enumerate(item_types, start=1)
+    }
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", deployed_items)
+        ),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+        patch.object(FabricWorkspace, "_unpublish_folders"),
+        patch.object(FabricWorkspace, "_unpublish_item") as mock_unpublish,
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=item_types,
+            token_credential=DummyTokenCredential(),
+        )
+
+        publish.unpublish_all_orphan_items(workspace)
+
+    assert [call.kwargs["item_type"] for call in mock_unpublish.call_args_list] == [
+        "KQLQueryset",
+        "SemanticModel",
+        "KQLDatabase",
+        "Eventhouse",
+    ]
+
+
 def test_mirrored_azure_databricks_catalog_unpublishes_only_orphans(
     mirrored_databricks_workspace, mock_endpoint, monkeypatch
 ):
