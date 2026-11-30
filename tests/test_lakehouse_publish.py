@@ -251,27 +251,41 @@ def test_update_uses_update_definition(definition_workspace, mock_endpoint, tmp_
 
 
 @pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
-@pytest.mark.parametrize("state", ["Enabled", "Disabled"])
-def test_alm_settings_preserved(definition_workspace, mock_endpoint, tmp_path, deployed, state):
-    """Definition publishing excludes shortcut metadata without rewriting ALM settings."""
-    alm_settings = json.dumps(ALM_SETTINGS).replace("Enabled", state)
+@pytest.mark.parametrize(
+    "alm_settings",
+    [
+        None,
+        json.dumps(ALM_SETTINGS),
+        json.dumps(ALM_SETTINGS).replace("Enabled", "Disabled"),
+        json.dumps({"version": "1.0.1", "objectTypes": [{"name": "DataAccessRoles", "state": "Disabled"}]}),
+    ],
+    ids=["missing", "enabled", "disabled", "no-shortcuts-entry"],
+)
+def test_definition_preserves_repository_parts(definition_workspace, mock_endpoint, tmp_path, deployed, alm_settings):
+    """Definition publishing forwards repository contents unchanged except for excluded shortcut metadata."""
+    files = {
+        ".platform": PLATFORM,
+        "lakehouse.metadata.json": {},
+        "data-access-roles.json": DATA_ACCESS_ROLES,
+        "shortcuts.metadata.json": SHORTCUTS,
+    }
+    if alm_settings is not None:
+        files["alm.settings.json"] = alm_settings
     _add_lakehouse(
         definition_workspace,
         tmp_path,
-        {
-            ".platform": PLATFORM,
-            "lakehouse.metadata.json": {},
-            "alm.settings.json": alm_settings,
-            "shortcuts.metadata.json": SHORTCUTS,
-        },
+        files,
         guid="existing-guid" if deployed else "",
     )
 
     _publish(definition_workspace)
 
     parts = _parts(_definition_call(mock_endpoint)["body"])
-    assert parts["alm.settings.json"] == alm_settings
-    assert "shortcuts.metadata.json" not in parts
+    assert parts == {
+        name: contents if isinstance(contents, str) else json.dumps(contents)
+        for name, contents in files.items()
+        if name != "shortcuts.metadata.json"
+    }
 
 
 @pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
@@ -306,29 +320,6 @@ def test_alm_settings_preserve_parameter_replacements(definition_workspace, mock
     assert FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value not in constants.FEATURE_FLAG
 
 
-def test_alm_settings_without_shortcuts_entry_preserved(definition_workspace, mock_endpoint, tmp_path):
-    """No Shortcuts entry is added when alm.settings.json does not define one."""
-    _add_lakehouse(
-        definition_workspace,
-        tmp_path,
-        {
-            ".platform": PLATFORM,
-            "lakehouse.metadata.json": {},
-            "alm.settings.json": {
-                "version": "1.0.1",
-                "objectTypes": [{"name": "DataAccessRoles", "state": "Disabled"}],
-            },
-        },
-    )
-
-    _publish(definition_workspace)
-
-    alm = json.loads(_parts(_definition_call(mock_endpoint)["body"])["alm.settings.json"])
-    object_types = {obj["name"]: obj for obj in alm["objectTypes"]}
-    assert "Shortcuts" not in object_types
-    assert object_types["DataAccessRoles"]["state"] == "Disabled"
-
-
 @pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
 def test_missing_metadata_api_error_propagates(definition_workspace, mock_endpoint, tmp_path, deployed):
     """Missing metadata is sent as-is, leaving validation and failure reporting to Fabric."""
@@ -349,65 +340,12 @@ def test_missing_metadata_api_error_propagates(definition_workspace, mock_endpoi
         return response
 
     mock_endpoint.invoke.side_effect = reject_missing_metadata
-    with pytest.raises(HTTPError, match="Missing required lakehouse.metadata.json"):
+    with pytest.raises(HTTPError, match=r"Missing required lakehouse\.metadata\.json"):
         _publish(definition_workspace)
 
     parts = _parts(_definition_call(mock_endpoint)["body"])
     assert set(parts) == {".platform"}
     assert not any(c["method"] == "GET" and "/lakehouses/" in c["url"] for c in mock_endpoint.calls)
-
-
-def test_alm_settings_api_error_propagates(definition_workspace, mock_endpoint, tmp_path):
-    """Fabric validation errors propagate without rewriting ALM settings or masking failures."""
-    _add_lakehouse(
-        definition_workspace,
-        tmp_path,
-        {".platform": PLATFORM, "lakehouse.metadata.json": {}, "alm.settings.json": "{not json"},
-    )
-
-    mock_endpoint.invoke.side_effect = HTTPError("FailedToParseContent: alm.settings.json")
-    with pytest.raises(HTTPError, match="FailedToParseContent"):
-        _publish(definition_workspace)
-
-
-@pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
-@pytest.mark.parametrize(
-    "alm_settings",
-    [
-        None,
-        {"version": "1.0.1", "objectTypes": [{"name": "DataAccessRoles", "state": "Disabled"}]},
-        ALM_SETTINGS,
-    ],
-    ids=["missing", "disabled", "enabled"],
-)
-def test_data_access_roles_sent_without_interpreting_alm_settings(
-    definition_workspace, mock_endpoint, tmp_path, alm_settings, deployed
-):
-    """Role definitions are forwarded regardless of ALM settings; Fabric determines whether to apply them."""
-    files = {
-        ".platform": PLATFORM,
-        "lakehouse.metadata.json": {},
-        "data-access-roles.json": DATA_ACCESS_ROLES,
-        "shortcuts.metadata.json": SHORTCUTS,
-    }
-    if alm_settings is not None:
-        files["alm.settings.json"] = alm_settings
-    _add_lakehouse(
-        definition_workspace,
-        tmp_path,
-        files,
-        guid="existing-guid" if deployed else "",
-    )
-
-    _publish(definition_workspace)
-
-    parts = _parts(_definition_call(mock_endpoint)["body"])
-    assert json.loads(parts["data-access-roles.json"]) == DATA_ACCESS_ROLES
-    if alm_settings is None:
-        assert "alm.settings.json" not in parts
-    else:
-        assert json.loads(parts["alm.settings.json"]) == alm_settings
-    assert "shortcuts.metadata.json" not in parts
 
 
 @pytest.mark.parametrize("definition_enabled", [False, True], ids=["shell", "definition"])

@@ -73,7 +73,6 @@ class LakehousePublisher(ItemPublisher):
             self.fabric_workspace_obj._publish_item(
                 item_name=item_name,
                 item_type=self.item_type,
-                shell_only_publish=False,
                 exclude_path=SHORTCUTS_EXCLUDE_PATH_REGEX,
                 skip_publish_logging=True,
             )
