@@ -5,7 +5,6 @@
 
 import base64
 import json
-import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -15,7 +14,7 @@ from requests.exceptions import HTTPError
 
 from fabric_cicd import append_feature_flag, constants, get_supported_feature_flags
 from fabric_cicd._common._item import Item
-from fabric_cicd._items._lakehouse import LakehousePublisher, is_data_access_roles_enabled
+from fabric_cicd._items._lakehouse import LakehousePublisher
 from fabric_cicd.constants import FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
@@ -371,53 +370,44 @@ def test_alm_settings_api_error_propagates(definition_workspace, mock_endpoint, 
         _publish(definition_workspace)
 
 
-def test_data_access_roles_not_enabled_logs_debug(definition_workspace, tmp_path, caplog):
-    """A debug message is logged when data-access-roles.json exists but DataAccessRoles is not enabled."""
-    _add_lakehouse(
-        definition_workspace,
-        tmp_path,
-        {".platform": PLATFORM, "lakehouse.metadata.json": {}, "data-access-roles.json": DATA_ACCESS_ROLES},
-    )
-
-    with caplog.at_level(logging.DEBUG, logger="fabric_cicd._items._lakehouse"):
-        _publish(definition_workspace)
-
-    assert any("DataAccessRoles is not enabled" in record.message for record in caplog.records)
-
-
-def test_data_access_roles_enabled_no_debug(definition_workspace, tmp_path, caplog):
-    """No data access role warning is logged when DataAccessRoles is enabled."""
-    _add_lakehouse(
-        definition_workspace,
-        tmp_path,
-        {
-            ".platform": PLATFORM,
-            "lakehouse.metadata.json": {},
-            "alm.settings.json": ALM_SETTINGS,
-            "data-access-roles.json": DATA_ACCESS_ROLES,
-        },
-    )
-
-    with caplog.at_level(logging.DEBUG, logger="fabric_cicd._items._lakehouse"):
-        _publish(definition_workspace)
-
-    assert not any("DataAccessRoles is not enabled" in record.message for record in caplog.records)
-
-
+@pytest.mark.parametrize("deployed", [False, True], ids=["create", "update"])
 @pytest.mark.parametrize(
-    ("contents", "expected"),
+    "alm_settings",
     [
-        (None, False),
-        ("", False),
-        ("{bad", False),
-        (json.dumps({"version": "1.0.1", "objectTypes": []}), False),
-        (json.dumps({"objectTypes": [{"name": "DataAccessRoles", "state": "Disabled"}]}), False),
-        (json.dumps({"objectTypes": [{"name": "DataAccessRoles", "state": "Enabled"}]}), True),
+        None,
+        {"version": "1.0.1", "objectTypes": [{"name": "DataAccessRoles", "state": "Disabled"}]},
+        ALM_SETTINGS,
     ],
+    ids=["missing", "disabled", "enabled"],
 )
-def test_is_data_access_roles_enabled(contents, expected):
-    """DataAccessRoles is only considered enabled when explicitly set to Enabled."""
-    assert is_data_access_roles_enabled(contents) is expected
+def test_data_access_roles_sent_without_interpreting_alm_settings(
+    definition_workspace, mock_endpoint, tmp_path, alm_settings, deployed
+):
+    """Role definitions are forwarded regardless of ALM settings; Fabric determines whether to apply them."""
+    files = {
+        ".platform": PLATFORM,
+        "lakehouse.metadata.json": {},
+        "data-access-roles.json": DATA_ACCESS_ROLES,
+        "shortcuts.metadata.json": SHORTCUTS,
+    }
+    if alm_settings is not None:
+        files["alm.settings.json"] = alm_settings
+    _add_lakehouse(
+        definition_workspace,
+        tmp_path,
+        files,
+        guid="existing-guid" if deployed else "",
+    )
+
+    _publish(definition_workspace)
+
+    parts = _parts(_definition_call(mock_endpoint)["body"])
+    assert json.loads(parts["data-access-roles.json"]) == DATA_ACCESS_ROLES
+    if alm_settings is None:
+        assert "alm.settings.json" not in parts
+    else:
+        assert json.loads(parts["alm.settings.json"]) == alm_settings
+    assert "shortcuts.metadata.json" not in parts
 
 
 @pytest.mark.parametrize("definition_enabled", [False, True], ids=["shell", "definition"])
