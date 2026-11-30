@@ -117,7 +117,7 @@
 ## Lakehouse
 
 - **Parameterization:**
-    - The `find_replace` section in the `parameter.yml` file is not applied.
+    - Applied to definition files before deployment when definition publishing is enabled. Not applied during shell-only publishing.
 - **Publishing behavior:**
     - **Standard publishing:** Creates the Lakehouse without deploying its definition (shell-only) by default. If `lakehouse.metadata.json` contains `defaultSchema`, the Lakehouse is created with schema support enabled.
     - **Optional definition publishing:** Enable `enable_lakehouse_definition_publish` to deploy Lakehouse metadata and Application Lifecycle Management (ALM) settings, including data access roles when enabled. See the [Lakehouse definition documentation](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/lakehouse-definition).
