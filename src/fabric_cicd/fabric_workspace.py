@@ -414,6 +414,7 @@ class FabricWorkspace:
         self.repository_items = {}
         empty_logical_id_paths = []  # Collect all paths with empty logical IDs
         visited_logical_ids = set()  # Track visited logical IDs to avoid duplicates
+        item_paths = {}  # Track item paths by (type, name) to find duplicates
 
         for root, _dirs, files in os.walk(self.repository_directory):
             directory = Path(root)
@@ -461,6 +462,7 @@ class FabricWorkspace:
 
                 item_path = directory
                 relative_path = f"/{directory.relative_to(self.repository_directory).as_posix()}"
+                item_paths.setdefault((item_type, item_name), []).append(relative_path)
                 # Special handling for KQLDatabase items:
                 # .Eventhouse/.children/ directory structure, requires extracting the
                 # parent folder path before the Eventhouse container, not just
@@ -508,6 +510,20 @@ class FabricWorkspace:
             else:
                 paths_list = "\n  - ".join(empty_logical_id_paths)
                 msg = f"logicalId cannot be empty in the following files:\n  - {paths_list}"
+            raise ParsingError(msg, logger)
+
+        # A workspace holds one item per type and name
+        duplicate_messages = [
+            f"'{name}.{item_type}' found in {', '.join(sorted(paths))}"
+            for (item_type, name), paths in item_paths.items()
+            if len(paths) > 1
+        ]
+        if duplicate_messages:
+            if len(duplicate_messages) == 1:
+                msg = f"Duplicate item {duplicate_messages[0]}. Item names must be unique per item type."
+            else:
+                duplicates_list = "\n  - ".join(duplicate_messages)
+                msg = f"Duplicate items found:\n  - {duplicates_list}\nItem names must be unique per item type."
             raise ParsingError(msg, logger)
 
     def _refresh_deployed_items(self) -> None:
