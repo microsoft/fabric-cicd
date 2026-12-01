@@ -1123,6 +1123,44 @@ def test_same_item_name_different_type_works_correctly(
     assert "sales" in workspace.repository_items["Environment"]
 
 
+def test_duplicate_item_name_out_of_scope_is_ignored(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):
+    """Test that duplicates in an item type that is not in scope do not fail the repository refresh."""
+    create_platform_item(temp_workspace_dir, "a", "env_spark", "Environment", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "env_spark", "Environment", "22222222-2222-2222-2222-222222222222")
+    create_platform_item(temp_workspace_dir, "a", "nb_report", "Notebook", "33333333-3333-3333-3333-333333333333")
+
+    workspace = patched_fabric_workspace(
+        workspace_id=valid_workspace_id,
+        repository_directory=str(temp_workspace_dir),
+        item_type_in_scope=["Notebook"],
+    )
+
+    assert "nb_report" in workspace.repository_items["Notebook"]
+
+
+def test_duplicate_item_name_reports_only_types_in_scope(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """Test that the error lists duplicates of item types in scope and leaves out the others."""
+    from fabric_cicd._common._exceptions import ParsingError
+
+    create_platform_item(temp_workspace_dir, "a", "nb_report", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "nb_report", "Notebook", "22222222-2222-2222-2222-222222222222")
+    create_platform_item(temp_workspace_dir, "a", "env_spark", "Environment", "33333333-3333-3333-3333-333333333333")
+    create_platform_item(temp_workspace_dir, "b", "env_spark", "Environment", "44444444-4444-4444-4444-444444444444")
+
+    with pytest.raises(ParsingError) as exc_info:
+        patched_fabric_workspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook"],
+        )
+
+    error_message = str(exc_info.value)
+    assert "'nb_report.Notebook'" in error_message
+    assert "env_spark" not in error_message
+
+
 def test_fabric_workspace_with_none_item_types_defaults_to_all(
     temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
 ):

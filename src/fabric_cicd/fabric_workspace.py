@@ -512,11 +512,11 @@ class FabricWorkspace:
                 msg = f"logicalId cannot be empty in the following files:\n  - {paths_list}"
             raise ParsingError(msg, logger)
 
-        # A workspace holds one item per type and name
+        # A workspace holds one item per type and name. Only item types in scope are checked.
         duplicate_messages = [
             f"'{name}.{item_type}' found in {', '.join(sorted(paths))}"
             for (item_type, name), paths in item_paths.items()
-            if len(paths) > 1
+            if len(paths) > 1 and item_type in self.item_type_in_scope
         ]
         if duplicate_messages:
             if len(duplicate_messages) == 1:

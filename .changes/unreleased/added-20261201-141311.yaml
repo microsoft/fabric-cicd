@@ -1,5 +1,5 @@
 kind: added
-body: Fail repository parsing when two items share the same item type and name
+body: Fail repository parsing when two items in scope share the same item type and name
 time: 2026-12-01T14:13:11+01:00
 custom:
     Author: zshubai
