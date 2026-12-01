@@ -117,9 +117,14 @@
 ## Lakehouse
 
 - **Parameterization:**
-    - The `find_replace` section in the `parameter.yml` file is not applied.
-- **Shortcut** publish is disabled by default (for now), enable with feature flag `enable_shortcut_publish`.
-- **Schemas are not deployed** unless the schema has a shortcut present.
+    - Applied to definition files before deployment when definition publishing is enabled. Not applied during shell-only publishing.
+- **Publishing behavior:**
+    - **Standard publishing:** Creates the Lakehouse without deploying its definition (shell-only) by default. If `lakehouse.metadata.json` contains `defaultSchema`, the Lakehouse is created with schema support enabled.
+    - **Optional definition publishing:** Enable `enable_lakehouse_definition_publish` to deploy Lakehouse metadata and Application Lifecycle Management (ALM) settings, including data access roles when enabled. See the [Lakehouse definition documentation](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/lakehouse-definition).
+    - **Bulk publishing:** Always deploys the repository definition, whether or not `enable_lakehouse_definition_publish` is enabled. If bulk publishing falls back to standard publishing, this flag determines whether the definition is deployed.
+    - **Limitations:** Definition publishing does not deploy table definitions or stored data.
+    - **Data access roles:** `data-access-roles.json` is only applied when `DataAccessRoles` is `Enabled` in `alm.settings.json` (disabled by default). Roles can be added, modified, and removed. `microsoftEntraMembers` are unsupported by the Lakehouse definition API and ignored.
+    - **Shortcut publishing:** Handled separately from Lakehouse publishing and disabled by default. Enable it with the `enable_shortcut_publish` feature flag.
 - **Unpublish** is disabled by default, enable with feature flag `enable_lakehouse_unpublish`.
 
 ## Map
