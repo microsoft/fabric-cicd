@@ -41,10 +41,12 @@ def _get_plan_variable_libraries(
         msg = f"Deployment Plan '{repository_plan.name}' contains invalid YAML."
         raise InputError(msg, logger) from exc
 
+    # Map repository Variable Library logical IDs to names
     libraries_by_id = {
         item.logical_id: name
         for name, item in fabric_workspace_obj.repository_items.get(ItemType.VARIABLE_LIBRARY.value, {}).items()
     }
+    # Collect referenced libraries and their selected value sets, if specified
     selections = {}
     for group in definition.get("groups", []):
         library_name = libraries_by_id.get(group.get("logicalId"))

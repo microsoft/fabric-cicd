@@ -37,7 +37,7 @@ def activate_value_set(
             active_value_set = value_set_override
             if active_value_set != fabric_workspace_obj.environment:
                 logger.warning(
-                    f"Variable Library '{item_obj.name}' uses plan value set '{active_value_set}', "
+                    f"Variable Library '{item_obj.name}' uses deployment plan value set '{active_value_set}', "
                     f"which differs from target environment '{fabric_workspace_obj.environment}'."
                 )
         elif fabric_workspace_obj.environment in settings_dict["valueSetsOrder"]:

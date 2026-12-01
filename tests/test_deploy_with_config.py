@@ -166,14 +166,13 @@ class TestDeploymentPlanConfig:
 
         assert extract_publish_settings(config, "dev")["deployment_plan"] == "Override Plan"
 
-    @pytest.mark.parametrize("value", ["Plan", {"dev": "Plan"}])
-    def test_forwards_plan_to_publish(self, tmp_path, value):
+    def test_forwards_plan_to_publish(self, tmp_path):
         with (
             patch("fabric_cicd.publish.FabricWorkspace"),
             patch("fabric_cicd.publish.publish_all_items") as mock_publish,
         ):
             deploy_with_config(
-                self._write_config(tmp_path, value),
+                self._write_config(tmp_path, "Plan"),
                 token_credential=MagicMock(),
                 environment="dev",
             )

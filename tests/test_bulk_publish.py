@@ -7,7 +7,7 @@ import base64
 import json
 import re
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -1888,6 +1888,7 @@ class TestBulkPublishStagedExecution:
         publisher.get_items_to_publish.return_value = {"Catalog": catalog, "Notebook": consumer}
         publisher.has_async_publish_check = False
         ws = MagicMock()
+        ws.deployment_plan = None
         ws.contains_param_item_vars = True
         ws._apply_publish_filters.return_value = False
         publisher.fabric_workspace_obj = ws
@@ -2134,44 +2135,43 @@ class TestBulkPublishPurgeData:
 class TestBulkPublishDeploymentPlan:
     """Tests for explicit deployment plan selection through the public API."""
 
-    def test_empty_collection_validates_plan_once(self, mock_endpoint, temp_workspace_dir):
+    @pytest.mark.parametrize("plan_name", [None, "Missing", "Plan"], ids=["empty", "missing", "selected"])
+    def test_resolves_plan_once(self, mock_endpoint, temp_workspace_dir, plan_name):
+        if plan_name == "Plan":
+            create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         bodies = capture_bulk_bodies(mock_endpoint)
+        expectation = (
+            pytest.raises(InputError, match="must exist in the repository") if plan_name == "Missing" else nullcontext()
+        )
         with (
-            patched_workspace(mock_endpoint, temp_workspace_dir) as ws,
+            patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=["DeploymentPlan"]) as ws,
             patch(
                 "fabric_cicd._items._deploymentplans.set_deployment_plan", wraps=set_deployment_plan
             ) as mock_set_plan,
-            pytest.raises(InputError, match="must exist in the repository"),
+            expectation,
         ):
-            publish.publish_all_items(ws, deployment_plan="Missing")
+            publish.publish_all_items(ws, deployment_plan=plan_name)
 
         mock_set_plan.assert_called_once_with(ws)
-        assert bodies == []
+        if plan_name == "Plan":
+            assert len(bodies) == 1
+            assert bodies[0]["options"]["deploymentPlan"] == {
+                "logicalId": "plan-id",
+                "referenceType": "ByLogicalId",
+            }
+        else:
+            assert bodies == []
 
-    def test_empty_collection_without_plan_remains_noop(self, mock_endpoint, temp_workspace_dir):
-        bodies = capture_bulk_bodies(mock_endpoint)
-        with (
-            patched_workspace(mock_endpoint, temp_workspace_dir) as ws,
-            patch(
-                "fabric_cicd._items._deploymentplans.set_deployment_plan", wraps=set_deployment_plan
-            ) as mock_set_plan,
-        ):
-            publish.publish_all_items(ws)
-
-        mock_set_plan.assert_called_once_with(ws)
-        assert bodies == []
-
-    @pytest.mark.parametrize("selection", ["out_of_scope", "filtered", "target_only"])
+    @pytest.mark.parametrize("selection", ["out_of_scope", "filtered"])
     def test_applies_existing_plan_without_publishing_it(self, mock_endpoint, temp_workspace_dir, selection):
         create_test_item_dir(temp_workspace_dir, None, "Notebook", "Notebook", "notebook-id")
-        if selection != "target_only":
-            create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
+        create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         target_plan = {
             "type": "DeploymentPlan",
             "displayName": "Plan",
             "description": "",
             "id": "target-item-id",
-            "logicalId": "target-plan-id" if selection == "target_only" else None,
+            "logicalId": None,
         }
         original_invoke = mock_endpoint.invoke.side_effect
 
@@ -2188,11 +2188,6 @@ class TestBulkPublishDeploymentPlan:
             patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=item_types) as ws,
             patch.object(ws, "_refresh_deployed_items", side_effect=lambda: refresh_deployed_items(ws)),
         ):
-            if selection == "target_only":
-                with pytest.raises(InputError, match="must exist in the repository"):
-                    publish.publish_all_items(ws, deployment_plan="Plan")
-                assert bodies == []
-                return
             publish.publish_all_items(
                 ws, deployment_plan="Plan", item_name_exclude_regex="^Plan$" if selection == "filtered" else None
             )
@@ -2204,23 +2199,22 @@ class TestBulkPublishDeploymentPlan:
             "referenceType": "ByLogicalId",
         }
 
-    def test_resolves_plan_only_once(self, mock_endpoint, temp_workspace_dir):
-        create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
+    def test_rejects_target_only_plan(self, mock_endpoint, temp_workspace_dir):
+        create_test_item_dir(temp_workspace_dir, None, "Notebook", "Notebook", "notebook-id")
         bodies = capture_bulk_bodies(mock_endpoint)
-
         with (
-            patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=["DeploymentPlan"]) as ws,
-            patch(
-                "fabric_cicd._items._deploymentplans.set_deployment_plan", wraps=set_deployment_plan
-            ) as mock_set_plan,
+            patched_workspace(mock_endpoint, temp_workspace_dir) as ws,
+            patch.object(ws, "_refresh_deployed_items"),
         ):
-            publish.publish_all_items(ws, deployment_plan="Plan")
+            ws.deployed_items = {
+                "DeploymentPlan": {
+                    "Plan": Item("DeploymentPlan", "Plan", "", "target-item-id", logical_id="target-plan-id")
+                }
+            }
+            with pytest.raises(InputError, match="must exist in the repository"):
+                publish.publish_all_items(ws, deployment_plan="Plan")
 
-        mock_set_plan.assert_called_once()
-        assert bodies[0]["options"]["deploymentPlan"] == {
-            "logicalId": "plan-id",
-            "referenceType": "ByLogicalId",
-        }
+        assert bodies == []
 
     def test_selects_plan_and_resets_selection_on_next_call(self, mock_endpoint, temp_workspace_dir):
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
@@ -2333,7 +2327,7 @@ class TestBulkPublishDeploymentPlan:
                 "fabric_cicd._items._bulk_publish_utils.compute_publish_batches",
                 return_value=[[], []],
             ),
-            pytest.raises(InputError, match="Cannot apply 'deployment_plan' across multiple bulk publish batches"),
+            pytest.raises(InputError, match="Cannot apply 'Plan' deployment plan across multiple bulk publish batches"),
         ):
             publish.publish_all_items(ws, deployment_plan="Plan")
 

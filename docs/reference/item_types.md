@@ -73,7 +73,7 @@
 
 - **Parameterization:**
     - The `find_replace` section in the `parameter.yml` file is not applied.
-- **Note:** Standard publishing may leave Deployment Plan references unresolved, showing "Removed from workspace" warnings even when the referenced items exist in the target workspace. Reassign these references manually in the Fabric UI, or use bulk publishing to resolve them automatically.
+- **Note:** Standard publishing may leave Deployment Plan references unresolved, displaying "Removed from workspace" warnings even when the referenced items exist in the target workspace. Reassign the references manually in the Fabric UI, or use bulk publishing to resolve them automatically.
 - **Execution:**
     - A [deployment plan](https://learn.microsoft.com/en-us/fabric/cicd/deployment-plan/deployment-plan-overview) controls deployment order and runs the intermediate actions defined in the plan.
     - Publishing a plan does **not** automatically execute it. Select **one** plan to run by specifying its exact display name in [`publish.deployment_plan`](../how_to/config_deployment.md#publish-settings) or the `deployment_plan` argument to [`publish_all_items()`](code_reference.md#fabric_cicd.publish_all_items).

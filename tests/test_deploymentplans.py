@@ -228,28 +228,9 @@ def test_set_deployment_plan_rejects_same_name_of_another_type():
         set_deployment_plan(workspace)
 
 
-@pytest.mark.parametrize(
-    ("deployed_type", "deployed_id"),
-    [
-        (None, None),
-        (ItemType.DEPLOYMENT_PLAN.value, ""),
-        (ItemType.DEPLOYMENT_PLAN.value, "deployed-id"),
-        (ItemType.NOTEBOOK.value, "notebook-id"),
-    ],
-    ids=[
-        "repository-only",
-        "target-plan-without-logical-id",
-        "target-plan-with-logical-id",
-        "same-name-target-notebook",
-    ],
-)
-def test_set_deployment_plan_uses_repository_id_regardless_of_target(deployed_type, deployed_id):
+def test_set_deployment_plan_uses_repository_id_without_target_lookup():
     repository_items = {ItemType.DEPLOYMENT_PLAN.value: {"Plan": make_plan(logical_id="repository-id")}}
-    deployed_items = (
-        {deployed_type: {"Plan": Item(deployed_type, "Plan", "", "", logical_id=deployed_id)}}
-        if deployed_type is not None
-        else {}
-    )
+    deployed_items = MagicMock()
     workspace = make_workspace("Plan", repository_items, deployed_items)
 
     assert set_deployment_plan(workspace) == (
@@ -258,6 +239,8 @@ def test_set_deployment_plan_uses_repository_id_regardless_of_target(deployed_ty
         },
         {},
     )
+    deployed_items.get.assert_not_called()
+    workspace.endpoint.invoke.assert_not_called()
 
 
 def test_set_deployment_plan_requires_repository_plan_before_other_lookups():
@@ -271,46 +254,40 @@ def test_set_deployment_plan_requires_repository_plan_before_other_lookups():
     workspace.endpoint.invoke.assert_not_called()
 
 
-def test_set_deployment_plan_does_not_require_target_lookup():
-    plan = make_plan(logical_id="batch-id")
-    repository_items = {ItemType.DEPLOYMENT_PLAN.value: {"Plan": plan}}
-    deployed_items = MagicMock()
-    workspace = make_workspace("Plan", repository_items, deployed_items)
-
-    assert set_deployment_plan(workspace) == (
-        {
-            "deploymentPlan": {"logicalId": "batch-id", "referenceType": "ByLogicalId"},
-        },
-        {},
-    )
-    deployed_items.get.assert_not_called()
-
-
-def test_bulk_publish_uses_top_level_plan_logical_id():
-    workspace = make_workspace()
+@pytest.mark.parametrize(
+    ("include_plan", "select_plan", "item_options"),
+    [
+        (False, False, {}),
+        (True, False, {}),
+        (True, True, {}),
+        (True, True, {"allowPurgeData": True}),
+    ],
+    ids=["no-plan", "unselected-plan", "selected-plan", "plan-with-item-options"],
+)
+def test_bulk_publish_combines_plan_and_item_options(include_plan, select_plan, item_options):
     plan = make_plan()
-    workspace.deployment_plan = plan.name
-    publisher = DeploymentPlanPublisher(workspace)
-
-    batch = [(plan.name, plan, publisher)]
-    workspace.repository_items = {ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan}}
-    FabricWorkspace._publish_items(
-        workspace,
-        batch,
-        deployment_plan_options=set_deployment_plan(workspace)[0],
+    workspace = make_workspace(
+        plan.name if select_plan else None,
+        {ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan}} if include_plan else {},
     )
+    batch = [(plan.name, plan, DeploymentPlanPublisher(workspace))] if include_plan else []
+    expected_options = {"allowPairingByName": True}
+    expected_plan_options = (
+        {"deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"}} if select_plan else {}
+    )
+    expected_options.update(expected_plan_options)
+    if item_options:
+        model = Item(ItemType.SEMANTIC_MODEL.value, "Model", "", "", logical_id="model-id")
+        model_publisher = MagicMock()
+        model_publisher.get_definition_options.return_value = item_options
+        batch.append((model.name, model, model_publisher))
+        expected_options["itemOptionsByLogicalId"] = [{"logicalId": model.logical_id, "options": item_options}]
 
-    assert workspace.endpoint.invoke.call_args.kwargs["body"]["options"] == {
-        "allowPairingByName": True,
-        "deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"},
-    }
+    plan_options, _selections = set_deployment_plan(workspace)
+    FabricWorkspace._publish_items(workspace, batch, deployment_plan_options=plan_options)
 
-
-def test_bulk_publish_without_plan_preserves_pairing_by_name():
-    workspace = make_workspace()
-    FabricWorkspace._publish_items(workspace, [])
-
-    assert workspace.endpoint.invoke.call_args.kwargs["body"]["options"] == {"allowPairingByName": True}
+    assert workspace.endpoint.invoke.call_args.kwargs["body"]["options"] == expected_options
+    assert plan_options == expected_plan_options
 
 
 def test_bulk_publish_propagates_api_error_for_repository_only_plan():
@@ -337,27 +314,6 @@ def test_bulk_publish_propagates_api_error_for_repository_only_plan():
     }
 
 
-def test_bulk_publish_preserves_per_item_options_with_plan():
-    workspace = make_workspace()
-    plan = make_plan()
-    workspace.deployment_plan = plan.name
-    model = Item(ItemType.SEMANTIC_MODEL.value, "Model", "", "", logical_id="model-id")
-    model_publisher = MagicMock()
-    model_publisher.get_definition_options.return_value = {"allowPurgeData": True}
-
-    batch = [(plan.name, plan, DeploymentPlanPublisher(workspace)), (model.name, model, model_publisher)]
-    workspace.repository_items = {ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan}}
-    plan_options, _selections = set_deployment_plan(workspace)
-    FabricWorkspace._publish_items(workspace, batch, deployment_plan_options=plan_options)
-
-    assert workspace.endpoint.invoke.call_args.kwargs["body"]["options"] == {
-        "allowPairingByName": True,
-        "deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"},
-        "itemOptionsByLogicalId": [{"logicalId": "model-id", "options": {"allowPurgeData": True}}],
-    }
-    assert plan_options == {"deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"}}
-
-
 def test_bulk_publish_validates_plan_with_no_publishable_items(mocker):
     workspace = make_workspace("Missing")
     mocker.patch.object(ItemPublisher, "get_item_types_to_publish", return_value=[])
@@ -366,15 +322,6 @@ def test_bulk_publish_validates_plan_with_no_publishable_items(mocker):
         ItemPublisher.publish_all_bulk(workspace)
 
     workspace._publish_items.assert_not_called()
-
-
-def test_bulk_publish_does_not_apply_plan_without_explicit_selection():
-    workspace = make_workspace()
-    plan = make_plan()
-
-    FabricWorkspace._publish_items(workspace, [(plan.name, plan, DeploymentPlanPublisher(workspace))])
-
-    assert workspace.endpoint.invoke.call_args.kwargs["body"]["options"] == {"allowPairingByName": True}
 
 
 def test_bulk_publish_selects_named_plan_among_multiple_plans():

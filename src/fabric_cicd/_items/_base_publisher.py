@@ -384,7 +384,7 @@ class ItemPublisher(Publisher):
             logical_id_links: list[tuple[str, str]] = []
             async_attributes_to_wait_for: dict[str, set[str]] = {}
 
-            # Stage A: Build dynamic variable dependencies; none yields a single batch
+            # Stage A: Build dynamic variable dependencies when parameter item variables are present; none yields a single batch
             if fabric_workspace_obj.contains_param_item_vars:
                 publish_item_keys = {f"{item.type}.{item_name}" for item_name, item, _publisher in items_with_context}
                 dependency_edges = build_dynamic_variable_dependency_graph(fabric_workspace_obj, publish_item_keys)
@@ -397,7 +397,7 @@ class ItemPublisher(Publisher):
 
             # Ensure that if a deployment plan is specified, all items are published in a single batch
             if fabric_workspace_obj.deployment_plan is not None and len(batches) > 1:
-                msg = "Cannot apply 'deployment_plan' across multiple bulk publish batches. Remove it or adjust parameter dependencies to use a single batch."
+                msg = f"Cannot apply '{fabric_workspace_obj.deployment_plan}' deployment plan across multiple bulk publish batches. Remove it or adjust parameter dependencies to use a single batch."
                 raise InputError(msg, logger)
 
             # Stage B: Publish variable libraries first if any are specified in the plan and activate the selected value sets
@@ -411,9 +411,11 @@ class ItemPublisher(Publisher):
                 for publisher in publishers:
                     if isinstance(publisher, VariableLibraryPublisher):
                         publisher.post_publish_all(plan_variable_libraries)
+
                 # Remove the variable library post publish hook from running again after the subsequent batches complete
                 publishers = [p for p in publishers if p.item_type != ItemType.VARIABLE_LIBRARY.value]
-                # Clear dynamic variable cache except the workspace variables to avoid stale values in subsequent batches
+
+                # Clear item cache after Variable Library pre-publishing (only runs when main batch is a single batch and deployment plan is executed)
                 fabric_workspace_obj._dynamic_var_cache = {
                     key: value
                     for key, value in fabric_workspace_obj._dynamic_var_cache.items()
@@ -445,6 +447,7 @@ class ItemPublisher(Publisher):
                         if attribute_names:
                             publisher.wait_for_async_attributes(item_name, item, attribute_names)
 
+                    # Clear item cache between dependency batches (only runs when multiple batches, no deployment plan is executed)
                     fabric_workspace_obj._dynamic_var_cache = {
                         k: v for k, v in fabric_workspace_obj._dynamic_var_cache.items() if k.startswith("$workspace.")
                     }
