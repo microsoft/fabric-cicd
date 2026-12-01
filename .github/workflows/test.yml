@@ -11,11 +11,11 @@ on:
 jobs:
     unit_test:
         name: Unit Test (Python ${{ matrix.python-version }})
-        runs-on: ${{ matrix.python-version == '3.9' && 'ubuntu-24.04' || 'ubuntu-latest' }}
+        runs-on: ubuntu-latest
         strategy:
             fail-fast: false
             matrix:
-                python-version: ["3.9", "3.10", "3.11", "3.12", "3.13", "3.14"]
+                python-version: ["3.11", "3.12", "3.13", "3.14"]
         steps:
             - name: Checkout code
               uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -34,5 +34,5 @@ jobs:
                   python -m pip install --upgrade pip
                   pip install uv
                   uv sync --dev
-                  uv run python --version
+                  uv run python -c "import os, sys; assert sys.version_info[:2] == tuple(map(int, os.environ['UV_PYTHON'].split('.')))"
                   uv run pytest -v || exit 1  # Fail the job if any tests fail
