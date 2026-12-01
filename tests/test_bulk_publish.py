@@ -30,6 +30,7 @@ from fabric_cicd._items._bulk_publish_utils import (
     has_unfiltered_items_variable,
     validate_bulk_item_logical_ids,
 )
+from fabric_cicd._items._mirroredazuredatabrickscatalog import MirroredAzureDatabricksCatalogPublisher
 from fabric_cicd.constants import FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
@@ -76,6 +77,7 @@ def bulk_publish_flags():
     constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_EXPERIMENTAL_FEATURES.value)
     constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_BULK_PUBLISH.value)
     constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_WAREHOUSE_DEFINITION_PUBLISH.value)
+    constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value)
     yield
     constants.FEATURE_FLAG.clear()
     constants.FEATURE_FLAG.update(original_flags)
@@ -625,6 +627,56 @@ class TestBulkPublishItemCountLimit:
 @pytest.mark.usefixtures("bulk_publish_flags")
 class TestBulkPublishEndToEnd:
     """Integration-style tests for the bulk publish flow with mocked API."""
+
+    @pytest.mark.parametrize("definition_enabled", [False, True], ids=["flag-off", "flag-on"])
+    def test_lakehouse_full_definition_ignores_standard_publish_flag(
+        self, mock_endpoint, temp_workspace_dir, definition_enabled
+    ):
+        """Bulk always sends all repository definition files without standard-only transformations."""
+        if definition_enabled:
+            constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value)
+        item_dir = create_test_item_dir(temp_workspace_dir, None, "TestLH", "Lakehouse", "lh-id-001")
+        definitions = {
+            "lakehouse.metadata.json": {"defaultSchema": "dbo"},
+            "alm.settings.json": {
+                "version": "1.0.1",
+                "objectTypes": [
+                    {"name": "Shortcuts", "state": "Enabled"},
+                    {"name": "DataAccessRoles", "state": "Enabled"},
+                ],
+            },
+            "data-access-roles.json": [{"name": "Reader"}],
+            "shortcuts.metadata.json": [{"name": "Shortcut", "path": "/Tables"}],
+        }
+        for name, contents in definitions.items():
+            (item_dir / name).write_text(json.dumps(contents), encoding="utf-8")
+        set_bulk_response(
+            mock_endpoint,
+            [
+                {
+                    "itemType": "Lakehouse",
+                    "itemDisplayName": "TestLH",
+                    "itemId": "lh-guid-001",
+                    "operationType": "Create",
+                },
+            ],
+        )
+        bodies = capture_bulk_bodies(mock_endpoint)
+
+        with patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=["Lakehouse"]) as workspace:
+            with patch.object(workspace, "_publish_item") as standard_publish:
+                publish.publish_all_items(workspace)
+
+            assert workspace.bulk_publish_enabled is True
+            standard_publish.assert_not_called()
+            assert workspace.repository_items["Lakehouse"]["TestLH"].guid == "lh-guid-001"
+
+        assert len(bodies) == 1
+        assert {part["path"] for part in bodies[0]["definitionParts"]} == {
+            f"/TestLH.Lakehouse/{name}" for name in {".platform", "dummy.txt", *definitions}
+        }
+        for name, contents in definitions.items():
+            assert json.loads(get_bulk_part_content(bodies[0], f"/{name}")) == contents
 
     def test_bulk_publish_assigns_guids_from_response(self, mock_endpoint, temp_workspace_dir):
         """Bulk publish assigns item GUIDs from the API response."""
@@ -1831,6 +1883,10 @@ class TestBulkPublishStagedExecution:
         ws.contains_param_item_vars = True
         ws._apply_publish_filters.return_value = False
         ws._dynamic_var_cache = {}
+        publisher.fabric_workspace_obj = ws
+        publisher.wait_for_async_attributes.side_effect = lambda item_name, item, attributes: (
+            ItemPublisher.wait_for_async_attributes(publisher, item_name, item, attributes)
+        )
 
         two_batches = [[("base", base, publisher)], [("dep", dep, publisher)]]
 
@@ -1867,6 +1923,62 @@ class TestBulkPublishStagedExecution:
             "_refresh_deployed_items",
             "_publish_items",
         ]
+
+    def test_mirrored_catalog_uses_publisher_wait_hook_before_refresh(self):
+        """Staged bulk publishing delegates async attribute waits to the item publisher."""
+        catalog_type = ItemType.MIRRORED_AZURE_DATABRICKS_CATALOG.value
+        catalog = SimpleNamespace(type=catalog_type, guid="catalog-guid")
+        consumer = SimpleNamespace(type=ItemType.NOTEBOOK.value, guid="nb-guid")
+        publisher = MagicMock()
+        publisher.get_items_to_publish.return_value = {"Catalog": catalog, "Notebook": consumer}
+        publisher.has_async_publish_check = False
+        ws = MagicMock()
+        ws.contains_param_item_vars = True
+        ws._apply_publish_filters.return_value = False
+        publisher.fabric_workspace_obj = ws
+        publisher.wait_for_async_attributes.side_effect = lambda item_name, item, attributes: (
+            ItemPublisher.wait_for_async_attributes(publisher, item_name, item, attributes)
+        )
+
+        batches = [[("Catalog", catalog, publisher)], [("Notebook", consumer, publisher)]]
+
+        with (
+            patch.object(
+                ItemPublisher,
+                "get_item_types_to_publish",
+                return_value=[(1, ItemType.MIRRORED_AZURE_DATABRICKS_CATALOG)],
+            ),
+            patch.object(ItemPublisher, "create", return_value=publisher),
+            patch.object(ItemPublisher, "_mark_skipped_items", return_value=[]),
+            patch(
+                "fabric_cicd._items._bulk_publish_utils.build_dynamic_variable_dependency_graph",
+                return_value=[],
+            ),
+            patch(
+                "fabric_cicd._items._bulk_publish_utils.get_async_attributes_to_wait_for",
+                return_value={"MirroredAzureDatabricksCatalog.Catalog": {"sqlendpointid", "sqlendpoint"}},
+            ),
+            patch("fabric_cicd._items._bulk_publish_utils.compute_publish_batches", return_value=batches),
+        ):
+            ItemPublisher.publish_all_bulk(ws)
+
+        publisher.wait_for_async_attributes.assert_called_once_with(
+            "Catalog", catalog, ["sqlendpoint", "sqlendpointid"]
+        )
+        assert publisher.fabric_workspace_obj._wait_for_item_attribute_provisioning.call_count == 2
+        calls = publisher.fabric_workspace_obj._wait_for_item_attribute_provisioning.call_args_list
+        assert [call.args[3] for call in calls] == ["sqlendpoint", "sqlendpointid"]
+
+    def test_catalog_wait_shares_one_deadline_across_attributes(self):
+        workspace = SimpleNamespace(base_api_url="https://api/v1/workspaces/ws", endpoint=MagicMock())
+        publisher = MirroredAzureDatabricksCatalogPublisher(workspace)
+        item = SimpleNamespace(guid="catalog-guid")
+
+        with patch.object(publisher, "_wait_for_attribute") as wait:
+            publisher.wait_for_async_attributes("Catalog", item, ["sqlendpointid", "sqlendpoint"])
+
+        assert [call.args[2] for call in wait.call_args_list] == ["sqlendpointid", "sqlendpoint"]
+        assert wait.call_args_list[0].args[3] == wait.call_args_list[1].args[3]
 
 
 # =============================================================================
@@ -1958,6 +2070,32 @@ class TestWaitForItemAttributeProvisioning:
 
         assert endpoint.invoke.call_count == 2
         assert mock_retry.call_count == 1
+
+    def test_catalog_deadline_reports_item_and_missing_attribute_without_claiming_failure(self, monkeypatch):
+        endpoint = MagicMock()
+        endpoint.invoke.return_value = _lakehouse_response(provisioning_status="InProgress")
+        ws = self._fake_ws(endpoint)
+        now = 0.0
+
+        def advance_to_deadline(delay):
+            nonlocal now
+            now += delay
+
+        monkeypatch.setattr("fabric_cicd._items._mirroredazuredatabrickscatalog.time.monotonic", lambda: now)
+        monkeypatch.setattr("fabric_cicd._items._mirroredazuredatabrickscatalog.time.sleep", advance_to_deadline)
+        monkeypatch.setattr(constants, "RETRY_API_MAX_DURATION_SECONDS", 5)
+        with (
+            pytest.raises(
+                TimeoutError,
+                match="Timed out waiting for 'sqlendpointid' for MirroredAzureDatabricksCatalog 'Catalog' after 5",
+            ) as exc_info,
+        ):
+            MirroredAzureDatabricksCatalogPublisher(ws).wait_for_async_attributes(
+                "Catalog", SimpleNamespace(guid="guid-1"), ["sqlendpointid"]
+            )
+
+        assert "provisioning failed" not in str(exc_info.value)
+        assert endpoint.invoke.call_count == 1
 
     def test_raises_on_failed_provisioning(self):
         endpoint = MagicMock()
