@@ -36,7 +36,8 @@
     - Deployment applies database schema changes from `data/dab-config.json` to the target app. Removing or changing entities or fields can be destructive.
     - Connectors using `application` authentication access their source as the app owner. When a service principal creates the App Backend, grant that identity access to the connected source items.
     - Provisioning a new App Backend can take several minutes. If deployment exceeds the default API timeout, increase it with the `FABRIC_CICD_RETRY_API_MAX_DURATION_SECONDS` environment variable.
-- **Unpublish** is disabled by default, enable with feature flag `enable_appbackend_unpublish`. Deleting an App Backend also deletes its database, users, storage objects, and secret values.
+- **Child items:** An App Backend automatically creates and manages child items in its workspace folder, such as a SQL Database and SQL analytics endpoint for its data service and User Data Functions for its functions and connectors. These items are not source controlled and are deployed with the App Backend. If `UserDataFunction` or `SQLDatabase` items are in scope for unpublish, exclude these child items with `item_name_exclude_regex` (or `unpublish.exclude_regex` in config-based deployment); otherwise they are treated as orphaned items and deleted.
+- **Unpublish** is disabled by default, enable with feature flag `enable_appbackend_unpublish`. Deleting an App Backend also deletes its child items, database, users, storage objects, and secret values.
 - App Backend (Fabric apps) is currently in preview. See [Configure Git integration for your Fabric app](https://learn.microsoft.com/en-us/fabric/apps/source-control).
 
 ## Copy Job
