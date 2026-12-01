@@ -24,6 +24,21 @@
 - Changes made to the original API query are not source controlled. You will need to manually update the query in the GraphQL item's query editor within the target workspace.
 - Only user authentication is currently supported for GraphQL items that source data from the SQL Analytics Endpoint.
 
+## App Backend
+
+- **Parameterization:**
+    - Connectors in `rayfin.yml` (Lakehouse SQL analytics endpoint, Warehouse, SQL Database, Semantic Model) reference their source by workspace ID and item ID and always point to the original item, even within the same workspace, unless parameterized in the `parameter.yml` file. Use `key_value_replace` with the `$workspace.$id` and `$items.<type>.<name>.$id` variables. See the [App Backend example](../how_to/parameterization.md#app-backends).
+    - Other environment-specific values in `rayfin.yml`, such as `allowedRedirectUris`, can be replaced with `find_replace` or `key_value_replace`.
+    - The frontend (`frontend/static-app.zip`) and functions (`functions/functions-app.zip`) bundles are deployed as-is; parameterization is not applied inside ZIP files. Values compiled into the frontend bundle at build time (for example, workspace or item IDs) are not re-pointed. Rebuild the bundle for each environment, or have the app read the runtime configuration that Fabric regenerates on deployment.
+- **Deployment:**
+    - The full app definition is deployed: runtime configuration, data API schema, connector configuration, storage rules, and the frontend and function bundles.
+    - Database rows, uploaded storage objects, app users, and secret values are not source controlled and are not deployed. Secret names are deployed; set their values in each target environment after the initial deployment and whenever new secrets are added.
+    - Deployment applies database schema changes from `data/dab-config.json` to the target app. Removing or changing entities or fields can be destructive.
+    - Connectors using `application` authentication access their source as the app owner. When a service principal creates the App Backend, grant that identity access to the connected source items.
+    - Provisioning a new App Backend can take several minutes. If deployment exceeds the default API timeout, increase it with the `FABRIC_CICD_RETRY_API_MAX_DURATION_SECONDS` environment variable.
+- **Unpublish** is disabled by default, enable with feature flag `enable_appbackend_unpublish`. Deleting an App Backend also deletes its database, users, storage objects, and secret values.
+- App Backend (Fabric apps) is currently in preview. See [Configure Git integration for your Fabric app](https://learn.microsoft.com/en-us/fabric/apps/source-control).
+
 ## Copy Job
 
 - **Parameterization:**

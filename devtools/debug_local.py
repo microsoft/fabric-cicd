@@ -52,6 +52,7 @@ item_type_in_scope = [
     "Eventstream",
     "SparkJobDefinition",
     "Ontology",
+    "AppBackend",
 ]
 
 # Azure CLI auth - comment out to use a different auth method
