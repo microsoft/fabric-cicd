@@ -5,6 +5,7 @@
 
 import shutil
 import subprocess
+import sys
 from unittest.mock import patch
 
 import pytest
@@ -417,3 +418,20 @@ class TestNonAsciiPathsWithRealGit:
 
         assert changed == []
         assert deleted == ["日本語.Notebook"]
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="needs bytes arguments to subprocess")
+    def test_non_utf8_path_does_not_block_detection(self, tmp_path):
+        """A path that is not valid UTF-8 must not stop other items from being detected."""
+        item_dir = _init_repo_with_item(tmp_path, "Plain.Notebook", "Plain")
+        blob = subprocess.run(
+            ["git", "hash-object", "-w", "--stdin"], cwd=tmp_path, input=b"x", check=True, capture_output=True
+        ).stdout.strip()
+        _git(tmp_path, "update-index", "--add", "--cacheinfo", b"100644," + blob + b",caf\xe9.txt")
+        _git(tmp_path, "commit", "-q", "-m", "add latin-1 file")
+        _git(tmp_path, "rm", "-q", "--cached", b"caf\xe9.txt")
+        (item_dir / "notebook.py").write_text("print('changed')\n", encoding="utf-8")
+
+        changed, deleted = git_utils._resolve_changed_items(tmp_path, "HEAD")
+
+        assert changed == ["Plain.Notebook"]
+        assert deleted == []
