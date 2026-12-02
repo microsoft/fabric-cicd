@@ -3,6 +3,8 @@
 
 """Tests for git diff utilities: get_changed_items() and validate_git_compare_ref()."""
 
+import shutil
+import subprocess
 from unittest.mock import patch
 
 import pytest
@@ -239,7 +241,7 @@ class TestGetChangedItems:
             git_utils.get_changed_items(tmp_path, git_compare_ref="main")
 
         call_args = mock_run.call_args[0][0]
-        assert call_args == ["git", "diff", "--name-status", "main"]
+        assert call_args == ["git", "-c", "core.quotePath=false", "diff", "--name-status", "main"]
 
     def test_excludes_files_outside_repository_directory(self, tmp_path):
         """Files changed outside the configured repository_directory are ignored."""
@@ -362,3 +364,56 @@ class TestGetChangedItems:
         """Passing an invalid git_compare_ref should raise InputError before running git."""
         with pytest.raises(InputError):
             git_utils.get_changed_items(tmp_path, git_compare_ref="--exec=whoami")
+
+
+# =============================================================================
+# Tests against a real git repository (non-ASCII paths)
+# =============================================================================
+
+
+def _git(repo, *args):
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True)
+
+
+def _init_repo_with_item(repo, folder, display_name):
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "test@example.com")
+    _git(repo, "config", "user.name", "test")
+    # Pin settings so the test does not depend on the user's git config
+    _git(repo, "config", "core.quotePath", "true")
+    _git(repo, "config", "commit.gpgsign", "false")
+    item_dir = repo / folder
+    item_dir.mkdir()
+    (item_dir / ".platform").write_text(
+        f'{{"metadata": {{"type": "Notebook", "displayName": "{display_name}"}}}}',
+        encoding="utf-8",
+    )
+    (item_dir / "notebook.py").write_text("print('hello')\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "init")
+    return item_dir
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+class TestNonAsciiPathsWithRealGit:
+    """git quotes non-ASCII paths by default; items must still be detected."""
+
+    def test_detects_modified_item_with_non_ascii_folder(self, tmp_path):
+        """A modified file under a non-ASCII item folder is detected."""
+        item_dir = _init_repo_with_item(tmp_path, "Café.Notebook", "Café")
+        (item_dir / "notebook.py").write_text("print('changed')\n", encoding="utf-8")
+
+        changed, deleted = git_utils._resolve_changed_items(tmp_path, "HEAD")
+
+        assert changed == ["Café.Notebook"]
+        assert deleted == []
+
+    def test_detects_deleted_item_with_non_ascii_folder(self, tmp_path):
+        """A deleted non-ASCII item is detected from its .platform file."""
+        _init_repo_with_item(tmp_path, "日本語.Notebook", "日本語")
+        _git(tmp_path, "rm", "-r", "-q", "日本語.Notebook")
+
+        changed, deleted = git_utils._resolve_changed_items(tmp_path, "HEAD")
+
+        assert changed == []
+        assert deleted == ["日本語.Notebook"]
