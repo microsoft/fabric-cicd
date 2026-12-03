@@ -3,16 +3,19 @@
 
 """Eventstream source recovery in standard publishing and bulk compatibility checks."""
 
+import base64
+import json
 from pathlib import Path
 from threading import Barrier
 from types import MethodType, SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
+from requests import Response
 
 from fabric_cicd import constants, publish_all_items
-from fabric_cicd._common._exceptions import InputError, PublishError
-from fabric_cicd._common._fabric_endpoint import handle_retry
+from fabric_cicd._common._exceptions import InputError, InvokeError, PublishError
+from fabric_cicd._common._fabric_endpoint import _format_invoke_log, handle_retry
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher
 from fabric_cicd._items._environment import EnvironmentPublisher
@@ -50,6 +53,7 @@ class Deployment:
             getattr(ws, name).side_effect = MethodType(getattr(FabricWorkspace, name), ws)
         ws.endpoint.invoke.side_effect = self.invoke
         self.sources = {}
+        self.defined_sources = {}
         self.transitions = {}
         self.calls = []
         self.pause_errors = {}
@@ -73,11 +77,19 @@ class Deployment:
         self.workspace.repository_items.setdefault(item_type, {})[name] = item
         if item_type == "Eventstream" and not new:
             self.sources[item.guid] = sources if sources is not None else [self.source("source")]
+            self.defined_sources[item.guid] = {s["id"] for s in self.sources[item.guid]}
         return item
 
     @staticmethod
     def source(source_id, status="Running", source_type="AzureEventHub"):
         return {"id": source_id, "name": source_id, "status": status, "type": source_type}
+
+    @staticmethod
+    def rejection(code="DataSourceOperationNotSupported"):
+        response = Response()
+        response.status_code = 400
+        response.headers["x-ms-public-api-error-code"] = code
+        return InvokeError(code, MagicMock(), _format_invoke_log(response, "POST", "pause-url", None))
 
     def invoke(self, method, url, **kwargs):
         self.calls.append((method, url, kwargs))
@@ -114,6 +126,18 @@ class Deployment:
             for guid, sources in self.sources.items():
                 self.sources[guid] = [s for s in sources if s["id"] not in self.remove_on_publish]
             return {"body": {"importItemDefinitionsDetails": []}}
+        if url.endswith("/getDefinition"):
+            guid = url.split("/")[-2]
+            definition = json.dumps({"sources": [{"id": s} for s in self.defined_sources[guid]]})
+            return {
+                "body": {
+                    "definition": {
+                        "parts": [
+                            {"path": "eventstream.json", "payload": base64.b64encode(definition.encode()).decode()}
+                        ]
+                    }
+                }
+            }
         if url.endswith("/items"):
             return {"body": {"id": "created-guid"}}
         if url.endswith("/workspaces/ws"):
@@ -279,7 +303,7 @@ def test_partial_setup_failure_recovers_attempts_including_lost_responses(
 ):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("second"), d.source("unattempted")])
-    error = RuntimeError("pause response lost" if accepted else "DataSourceOperationNotSupported")
+    error = RuntimeError("pause response lost") if accepted else d.rejection()
     d.pause_errors[failed_source] = error
     if accepted:
         d.accept_pause_on_error.add(failed_source)
@@ -344,6 +368,86 @@ def test_lost_pause_response_recovers_despite_delayed_transition(deployment, cap
     assert "resume it manually" not in caplog.text
 
 
+@pytest.mark.parametrize("sibling_failure", ["request", "state"])
+def test_accepted_pause_with_delayed_visibility_is_recovered_after_sibling_failure(deployment, sibling_failure, caplog):
+    d = deployment
+    item = d.add_item(sources=[d.source("delayed"), d.source("sibling")])
+    if sibling_failure == "request":
+        d.pause_errors["sibling"] = d.rejection()
+    else:
+        d.after_pause["sibling"] = "PauseFailed"
+
+    def delay_pause_visibility():
+        if d.actions("/pause")[-1][0].endswith("/delayed/pause"):
+            d.sources[item.guid][0]["status"] = "Running"
+            d.transitions[item.guid, "delayed"] = ["Running"] * 3 + ["Pausing", "Paused"]
+
+    d.on_pause = delay_pause_visibility
+    with pytest.raises(PublishError) as caught:
+        d.run()
+    if sibling_failure == "request":
+        assert caught.value.errors[0][1] is d.pause_errors["sibling"]
+    else:
+        assert "Failed to pause" in str(caught.value.errors[0][1])
+    assert not d.imports()
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["delayed"]
+    assert d.sources[item.guid][0]["status"] == "Running"
+    assert "source 'delayed' failed" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("initial", "settled"), [("Updating", "Paused"), ("Resuming", "Paused"), ("Resuming", "Running")]
+)
+def test_recovery_waits_for_temporary_states_to_settle(deployment, initial, settled):
+    d = deployment
+    item = d.add_item()
+
+    def invoke(method, url, **kwargs):
+        result = d.invoke(method, url, **kwargs)
+        if "updateDefinition" in url:
+            d.sources[item.guid][0]["status"] = initial
+            d.transitions[item.guid, "source"] = [settled]
+        return result
+
+    d.workspace.endpoint.invoke.side_effect = invoke
+    d.run()
+    assert len(d.actions("/resume")) == (1 if settled == "Paused" else 0)
+    assert d.sources[item.guid][0]["status"] == "Running"
+    assert d.clock.now > 0
+
+
+def test_definitive_rejection_preserves_error_without_waiting_or_recovery_warning(deployment, caplog):
+    d = deployment
+    d.add_item()
+    error = d.rejection()
+    d.pause_errors["source"] = error
+    with pytest.raises(PublishError) as caught:
+        d.run()
+    assert caught.value.errors[0][1] is error
+    assert d.clock.now == 0
+    assert not d.actions("/resume")
+    assert not d.imports()
+    assert "resume it manually" not in caplog.text
+
+
+@pytest.mark.parametrize("diagnostics", ["other-code", "absent", "malformed"])
+def test_ambiguous_api_errors_remain_uncertain(deployment, monkeypatch, caplog, diagnostics):
+    d = deployment
+    d.add_item()
+    error = d.rejection("InvalidRequest")
+    if diagnostics == "absent":
+        error.additional_info = None
+    elif diagnostics == "malformed":
+        error.additional_info = "Response Headers:\nnot-json"
+    d.pause_errors["source"] = error
+    monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
+    with pytest.raises(PublishError) as caught:
+        d.run()
+    assert caught.value.errors[0][1] is error
+    assert 3 <= d.clock.now < 23
+    assert "resume it manually" in caplog.text
+
+
 def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(deployment, monkeypatch, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("uncertain")])
@@ -388,8 +492,8 @@ def test_source_types_are_not_filtered_by_the_library(deployment, source_type):
     assert [kwargs["body"] for _, kwargs in d.actions("/resume")] == [{"startType": "WhenLastStopped"}]
 
 
-@pytest.mark.parametrize("replaced", [False, True])
-def test_missing_source_reports_error_and_recovers_other_sources(deployment, replaced):
+@pytest.mark.parametrize("definition", ["removed", "replaced", "unchanged", "unreadable"])
+def test_missing_source_requires_successfully_deployed_definition_confirmation(deployment, definition):
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
     d.remove_on_publish.add("source")
@@ -397,21 +501,53 @@ def test_missing_source_reports_error_and_recovers_other_sources(deployment, rep
 
     def invoke(method, url, **kwargs):
         result = original_invoke(method, url, **kwargs)
-        if replaced and ("updateDefinition" in url or url.endswith("/bulkImportDefinitions")):
-            d.sources[item.guid].append(d.source("replacement", "Paused"))
+        if "updateDefinition" in url:
+            if definition in {"removed", "replaced"}:
+                d.defined_sources[item.guid].remove("source")
+            if definition == "replaced":
+                d.sources[item.guid].append(d.source("replacement", "Paused"))
+                d.defined_sources[item.guid].add("replacement")
+        if definition == "unreadable" and url.endswith("/getDefinition"):
+            msg = "definition unavailable"
+            raise RuntimeError(msg)
         return result
+
+    d.workspace.endpoint.invoke.side_effect = invoke
+    if definition in {"removed", "replaced"}:
+        d.run()
+    else:
+        with pytest.raises(PublishError) as caught:
+            d.run()
+        recovery_error = caught.value.errors[0][1]
+        assert len(recovery_error.errors) == 1
+        assert "source 'source'" in recovery_error.errors[0][0]
+        assert ("missing" if definition == "unchanged" else "definition unavailable") in str(
+            recovery_error.errors[0][1]
+        )
+    assert len(d.actions("/getDefinition")) == 1
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["sibling"]
+    if definition == "replaced":
+        assert next(s for s in d.sources[item.guid] if s["id"] == "replacement")["status"] == "Paused"
+
+
+def test_failed_update_does_not_excuse_missing_source_using_new_definition(deployment, caplog):
+    d = deployment
+    item = d.add_item(sources=[d.source("source"), d.source("sibling")])
+    d.publish_error = RuntimeError("update response lost")
+
+    def invoke(method, url, **kwargs):
+        if "updateDefinition" in url:
+            d.sources[item.guid] = [s for s in d.sources[item.guid] if s["id"] != "source"]
+            d.defined_sources[item.guid].remove("source")
+        return d.invoke(method, url, **kwargs)
 
     d.workspace.endpoint.invoke.side_effect = invoke
     with pytest.raises(PublishError) as caught:
         d.run()
-    recovery_error = caught.value.errors[0][1]
-    assert len(recovery_error.errors) == 1
-    assert "source 'source'" in recovery_error.errors[0][0]
-    assert "missing" in str(recovery_error.errors[0][1])
+    assert caught.value.errors[0][1] is d.publish_error
     assert not d.actions("/getDefinition")
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["sibling"]
-    if replaced:
-        assert next(s for s in d.sources[item.guid] if s["id"] == "replacement")["status"] == "Paused"
+    assert "missing" in caplog.text
 
 
 def test_recovery_read_failure_does_not_skip_other_sources(deployment):

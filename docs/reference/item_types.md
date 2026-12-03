@@ -108,6 +108,7 @@
   When enabled, it attempts to pause all running sources in each selected, existing Eventstream—not just private endpoint sources—before updating the definition.
   It attempts to resume sources whose pause was attempted, even if pausing or updating fails. Sources already paused or stopped are left unchanged.
   Excluded Eventstreams are not queried, paused, or resumed. New Eventstreams skip source management.
+  Sources intentionally removed by a successful update do not need resuming.
   If a source remains paused after a recovery failure, manual recovery may be required.
 - **Source compatibility:** Not all source types support pause and resume. This feature attempts to pause every running source, so unsupported sources can cause deployment failures.
   Before enabling the flag, check the [Fabric pause/resume support table](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/event-streams/pause-resume-data-streams).
