@@ -1415,7 +1415,15 @@ find_replace:
 
 ### App Backends
 
-Connectors in `rayfin.yml` reference their source items (Lakehouse SQL analytics endpoint, Warehouse, SQL Database, or Semantic Model) by workspace ID and item ID. These IDs are not re-pointed automatically, even when the source item is in the same workspace. Use `key_value_replace` with dynamic replacement variables to point each connector to the item in the target environment, and `find_replace` for other environment-specific values such as redirect URIs.
+**Case:** Connectors in an App Backend's `rayfin.yml` reference their source item (Lakehouse SQL analytics endpoint, Warehouse, SQL Database, or Semantic Model) by workspace ID and item ID. These IDs are not re-pointed automatically, even when the source item is in the same workspace, so the deployed app keeps reading from the original item.
+
+**Solution:** Use `key_value_replace` with dynamic replacement variables to set `config.workspaceId` and `config.itemId` for each connector:
+
+- **Same workspace:** use `$workspace.$id` and `$items.<item_type>.<item_name>.$id`. If the source item is deployed in the same run, it is published before the App Backend.
+- **Lakehouse SQL analytics endpoint** (`fabric-sqlanalytics` connector): the item ID is the SQL analytics endpoint ID, not the Lakehouse ID. Use `$items.Lakehouse.<lakehouse_name>.$sqlendpointid`.
+- **Different workspace:** use cross-workspace variables, such as `$workspace.<workspace_name>.$id` and `$workspace.<workspace_name>.$items.<item_type>.<item_name>.$id`.
+
+Use `find_replace` or `key_value_replace` for other environment-specific values in `rayfin.yml`, such as `allowedRedirectUris`.
 
 <span class="md-h4-nonanchor">parameter.yml file</span>
 
@@ -1474,4 +1482,4 @@ connectors:
       itemId: 22222222-2222-2222-2222-222222222222
 ```
 
-**Note:** `key_value_replace` rewrites `rayfin.yml` as YAML, so key order and formatting may change; the configuration is unchanged. Values inside `frontend/static-app.zip` and `functions/functions-app.zip` cannot be parameterized.
+**Note:** `key_value_replace` rewrites `rayfin.yml` as YAML, so key order and formatting may change; the configuration is unchanged. Values inside `frontend/static-app.zip` and `functions/functions-app.zip` cannot be parameterized; see [App Backend](../reference/item_types.md#app-backend) for how frontends connect to the target backend.

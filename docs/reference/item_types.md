@@ -27,11 +27,11 @@
 ## App Backend
 
 - **Parameterization:**
-    - Connectors in `rayfin.yml` (Lakehouse SQL analytics endpoint, Warehouse, SQL Database, Semantic Model) reference their source by workspace ID and item ID and always point to the original item, even within the same workspace, unless parameterized in the `parameter.yml` file. Use `key_value_replace` with the `$workspace.$id` and `$items.<type>.<name>.$id` variables. See the [App Backend example](../how_to/parameterization.md#app-backends).
-    - Other environment-specific values in `rayfin.yml`, such as `allowedRedirectUris`, can be replaced with `find_replace` or `key_value_replace`.
-    - The frontend (`frontend/static-app.zip`) and functions (`functions/functions-app.zip`) bundles are deployed as-is; parameterization is not applied inside ZIP files. On deployment, Fabric regenerates the frontend runtime configuration (`rayfin.config.json`) for the target App Backend. Frontends that load it at startup (for example with `resolveRayfinConfig` from `@microsoft/rayfin-client`) connect to the target backend. Frontends with the backend URL and publishable key compiled in keep calling the source App Backend, and sign-in typically fails in the target; rebuild them to load the runtime configuration.
+    - Connectors in `rayfin.yml` will always point to their original source items, even within the same workspace, unless parameterized in the `parameter.yml` file. For more guidance, see [Parameterization -> App Backends](../how_to/parameterization.md#app-backends).
+    - Parameterization is not applied inside the frontend and functions ZIP bundles.
 - **Deployment:**
     - The full app definition is deployed: runtime configuration, data API schema, connector configuration, storage rules, and the frontend and function bundles.
+    - Fabric regenerates the frontend runtime configuration (`rayfin.config.json`) for the target App Backend. Frontends that load it at startup (for example with `resolveRayfinConfig` from `@microsoft/rayfin-client`) connect to the target backend. Frontends with the backend URL and publishable key compiled in keep calling the source App Backend, and sign-in typically fails in the target; rebuild them to load the runtime configuration.
     - Database rows, uploaded storage objects, app users, and secret values are not source controlled and are not deployed. Secret names are deployed; set their values in each target environment after the initial deployment and whenever new secrets are added. Functions that read secrets fail until their values are set.
     - Deployment applies database schema changes from `data/dab-config.json` to the target app. Removing or changing entities or fields can be destructive.
     - Connectors using `application` authentication access their source as the app owner. When a service principal creates the App Backend, grant that identity access to the connected source items.
