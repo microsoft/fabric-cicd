@@ -543,7 +543,7 @@ def test_bulk_source_pause_is_rejected_before_any_publish_side_effects(deploymen
     pre = mocker.patch.object(EnvironmentPublisher, "pre_publish_all")
     post = mocker.patch.object(EnvironmentPublisher, "post_publish_all")
     publish = publish_all_items if entry_point == "public" else ItemPublisher.publish_all_bulk
-    with pytest.raises(InputError, match="standard publishing only.*Disable 'enable_bulk_publish'"):
+    with pytest.raises(InputError, match=r"standard publishing only.*Disable 'enable_bulk_publish'"):
         publish(d.workspace)
     pre.assert_not_called()
     post.assert_not_called()
