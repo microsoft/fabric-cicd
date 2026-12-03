@@ -400,17 +400,29 @@ class ItemPublisher(Publisher):
                 msg = f"Cannot apply '{fabric_workspace_obj.deployment_plan}' deployment plan across multiple bulk publish batches. Remove it or adjust parameter dependencies to use a single batch."
                 raise InputError(msg, logger)
 
-            # Stage B: Publish variable libraries first if any are specified in the plan and activate the selected value sets
-            if plan_variable_libraries and variable_libraries:
+            # Stage B: Activate libraries in scope before plan jobs can consume them, even without explicit plan references
+            if deployment_plan_options and variable_libraries:
                 logger.debug(
                     "Publishing Variable Libraries and activating value sets before executing Deployment Plan '%s': %s",
                     fabric_workspace_obj.deployment_plan,
                     [name for name, _item, _publisher in variable_libraries],
                 )
-                fabric_workspace_obj._publish_items(variable_libraries)
-                for publisher in publishers:
-                    if isinstance(publisher, VariableLibraryPublisher):
-                        publisher.post_publish_all(plan_variable_libraries)
+                # Preserve the original contents of variable library files before activation to avoid double application of parameter replacements
+                original_library_contents = [
+                    (file, file.contents)
+                    for _name, item, _publisher in variable_libraries
+                    for file in item.item_files
+                    if file.type == "text"
+                ]
+                try:
+                    fabric_workspace_obj._publish_items(variable_libraries)
+                    for publisher in publishers:
+                        if isinstance(publisher, VariableLibraryPublisher):
+                            publisher.post_publish_all(plan_variable_libraries)
+                finally:
+                    # Restore original library contents after activation
+                    for file, contents in original_library_contents:
+                        file.contents = contents
 
                 # Remove the variable library post publish hook from running again after the subsequent batches complete
                 publishers = [p for p in publishers if p.item_type != ItemType.VARIABLE_LIBRARY.value]

@@ -48,11 +48,17 @@ def _get_plan_variable_libraries(
     }
     # Collect referenced libraries and their selected value sets, if specified
     selections = {}
-    for group in definition.get("groups", []):
+    groups = definition.get("groups", [])
+    if groups is None:
+        groups = []
+    for group in groups:
         library_name = libraries_by_id.get(group.get("logicalId"))
         if library_name is not None:
+            options = group.get("options", [])
+            if options is None:
+                options = []
             selections[library_name] = next(
-                (option["ActiveValueSetName"] for option in group.get("options", []) if "ActiveValueSetName" in option),
+                (option["ActiveValueSetName"] for option in options if "ActiveValueSetName" in option),
                 None,
             )
     return selections

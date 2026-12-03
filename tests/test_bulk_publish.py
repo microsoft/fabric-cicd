@@ -1316,6 +1316,7 @@ class TestGetReferencingItemKeys:
     """Tests for matching repository items against parameter filters."""
 
     def test_no_filters_returns_all_items(self):
+        """Return every repository item when no parameter filters are provided."""
         repo = {
             "Notebook": {"Shared": _repo_item(), "NotebookOnly": _repo_item()},
             "DataPipeline": {"Shared": _repo_item()},
@@ -1328,6 +1329,7 @@ class TestGetReferencingItemKeys:
         ]
 
     def test_list_filters_match_any_value_in_each_filter(self):
+        """Match any listed value within each filter while requiring all filters to match."""
         repo = {
             "Notebook": {"Shared": _repo_item(), "NotebookOnly": _repo_item()},
             "DataPipeline": {"Shared": _repo_item(), "PipelineOnly": _repo_item()},
@@ -1345,6 +1347,7 @@ class TestGetReferencingItemKeys:
         ]
 
     def test_name_filter_matches_same_name_across_types(self):
+        """Match items sharing a name across different item types."""
         repo = {
             "Notebook": {"Shared": _repo_item()},
             "DataPipeline": {"Shared": _repo_item()},
@@ -1356,6 +1359,7 @@ class TestGetReferencingItemKeys:
         ]
 
     def test_path_filter_returns_containing_item(self, tmp_path):
+        """Resolve a matching file path to its containing repository item."""
         notebook_path = tmp_path / "Shared.Notebook"
         pipeline_path = tmp_path / "Load.DataPipeline"
         notebook_path.mkdir()
@@ -1372,6 +1376,7 @@ class TestGetReferencingItemKeys:
         assert result == ["Notebook.Shared"]
 
     def test_all_filters_must_match_same_item(self, tmp_path):
+        """Require type, name, and file-path filters to match the same item."""
         shared_path = tmp_path / "Shared.Notebook"
         other_path = tmp_path / "Other.Notebook"
         shared_path.mkdir()
@@ -1398,6 +1403,7 @@ class TestGetReferencingItemKeys:
         assert result == ["Notebook.Shared"]
 
     def test_multiple_paths_match_items_of_different_types(self, tmp_path):
+        """Resolve multiple file paths to matching items across item types."""
         notebook_path = tmp_path / "Shared.Notebook"
         pipeline_path = tmp_path / "Load.DataPipeline"
         notebook_path.mkdir()
@@ -1424,6 +1430,7 @@ class TestGetReferencingItemKeys:
         assert result == ["Notebook.Shared", "DataPipeline.Load"]
 
     def test_type_and_path_must_match_same_item(self, tmp_path):
+        """Reject a path match when its containing item has the wrong type."""
         notebook_path = tmp_path / "Shared.Notebook"
         pipeline_path = tmp_path / "Load.DataPipeline"
         notebook_path.mkdir()
@@ -1444,6 +1451,7 @@ class TestGetReferencingItemKeys:
         assert result == []
 
     def test_missing_path_returns_no_items(self, tmp_path):
+        """Return no matching items when the filtered file does not exist."""
         notebook_path = tmp_path / "Shared.Notebook"
         notebook_path.mkdir()
         repo = {"Notebook": {"Shared": _repo_item(notebook_path)}}
@@ -1663,11 +1671,13 @@ class TestComputePublishBatches:
     """Tests for compute_publish_batches."""
 
     def test_no_edges_single_batch(self):
+        """Keep all items in one batch when there are no dependency edges."""
         items = [_batch_ctx("Notebook.A"), _batch_ctx("Notebook.B")]
         batches = compute_publish_batches(items, [])
         assert batches == [items]
 
     def test_oversized_single_batch_error_has_no_batch_number(self, monkeypatch):
+        """Omit the batch number when reporting an oversized single batch."""
         monkeypatch.setattr(constants, "BULK_ITEM_COUNT_LIMIT", 1)
         items = [_batch_ctx("Notebook.A"), _batch_ctx("Notebook.B")]
 
@@ -1678,6 +1688,7 @@ class TestComputePublishBatches:
         assert "batch 1" not in str(exc_info.value)
 
     def test_oversized_later_batch_error_includes_batch_number(self, monkeypatch):
+        """Identify the oversized batch when publishing requires multiple stages."""
         monkeypatch.setattr(constants, "BULK_ITEM_COUNT_LIMIT", 1)
         items = [_batch_ctx("Lakehouse.Base"), _batch_ctx("Notebook.X"), _batch_ctx("Notebook.Y")]
         edges = [("Notebook.X", "Lakehouse.Base"), ("Notebook.Y", "Lakehouse.Base")]
@@ -1686,6 +1697,7 @@ class TestComputePublishBatches:
             compute_publish_batches(items, edges)
 
     def test_linear_chain_produces_ordered_stages(self):
+        """Schedule each item after its dependency in a linear chain."""
         items = [_batch_ctx("Notebook.A"), _batch_ctx("Lakehouse.B"), _batch_ctx("DataPipeline.C")]
         # C depends on B, B depends on A
         edges = [("DataPipeline.C", "Lakehouse.B"), ("Lakehouse.B", "Notebook.A")]
@@ -1696,6 +1708,7 @@ class TestComputePublishBatches:
         ]
 
     def test_shared_dependency_schedules_dependents_in_later_stage(self):
+        """Publish a shared dependency before batching its dependents together."""
         items = [_batch_ctx("Lakehouse.Base"), _batch_ctx("Notebook.X"), _batch_ctx("Notebook.Y")]
         edges = [("Notebook.X", "Lakehouse.Base"), ("Notebook.Y", "Lakehouse.Base")]
         result = _batch_keys(compute_publish_batches(items, edges))
@@ -1703,12 +1716,14 @@ class TestComputePublishBatches:
         assert result[1] == {"Notebook.X", "Notebook.Y"}
 
     def test_circular_dependency_raises(self):
+        """Reject circular dynamic-variable dependencies."""
         items = [_batch_ctx("Notebook.A"), _batch_ctx("Lakehouse.B")]
         edges = [("Notebook.A", "Lakehouse.B"), ("Lakehouse.B", "Notebook.A")]
         with pytest.raises(InputError, match="Circular dynamic variable dependency"):
             compute_publish_batches(items, edges)
 
     def test_linked_items_form_publish_unit_within_stage(self):
+        """Keep logically linked items together after their external dependencies."""
         # Lakehouse.LH is referenced by a dynamic variable in Notebook.NB (LH must precede NB).
         # DataPipeline.PL references Notebook.NB by logical ID, so PL must ship with NB.
         items = [_batch_ctx("Lakehouse.LH"), _batch_ctx("Notebook.NB"), _batch_ctx("DataPipeline.PL")]
@@ -1734,12 +1749,14 @@ class TestComputePublishBatches:
         ]
 
     def test_publish_unit_without_dependencies_yields_single_batch(self):
+        """Publish logically linked items in one batch when no ordering dependencies exist."""
         items = [_batch_ctx("Notebook.NB"), _batch_ctx("DataPipeline.PL")]
         logical_id_links = [("DataPipeline.PL", "Notebook.NB")]
         result = _batch_keys(compute_publish_batches(items, [], logical_id_links))
         assert result == [{"Notebook.NB", "DataPipeline.PL"}]
 
     def test_dependency_within_publish_unit_raises(self):
+        """Reject ordering dependencies between items that must share a publish unit."""
         # A dynamic-variable ordering edge within one publish unit is unsatisfiable in bulk.
         items = [_batch_ctx("Lakehouse.LH"), _batch_ctx("Notebook.NB")]
         dependency_edges = [("Notebook.NB", "Lakehouse.LH")]
@@ -1760,6 +1777,7 @@ class TestBuildLogicalIdLinks:
     """Tests for build_logical_id_links."""
 
     def test_no_references_returns_empty(self):
+        """Return no logical-ID links when item definitions contain no references."""
         items = [
             _logical_ctx("Notebook.A", "11111111-1111-1111-1111-111111111111", contents="no refs here"),
             _logical_ctx("Lakehouse.B", "22222222-2222-2222-2222-222222222222", contents="also nothing"),
@@ -1767,6 +1785,7 @@ class TestBuildLogicalIdLinks:
         assert build_logical_id_links(items) == []
 
     def test_reference_detected_as_undirected_edge(self):
+        """Link items when one definition references another item's logical ID."""
         pipeline_content = "referenced by 22222222-2222-2222-2222-222222222222 here"
         items = [
             _logical_ctx("Notebook.A", "11111111-1111-1111-1111-111111111111", contents="standalone"),
@@ -1777,6 +1796,7 @@ class TestBuildLogicalIdLinks:
         assert edges == [("DataPipeline.C", "Lakehouse.B")]
 
     def test_platform_file_is_not_scanned_for_references(self):
+        """Ignore logical-ID references in platform metadata."""
         items = [
             _logical_ctx("Notebook.A", "11111111-1111-1111-1111-111111111111"),
             _logical_ctx(
@@ -1790,6 +1810,7 @@ class TestBuildLogicalIdLinks:
         assert build_logical_id_links(items) == []
 
     def test_multiple_references_are_detected_once(self):
+        """Collect distinct logical-ID links without duplicating repeated references."""
         pipeline_content = (
             "refs 11111111-1111-1111-1111-111111111111 and 22222222-2222-2222-2222-222222222222 "
             "and duplicate 22222222-2222-2222-2222-222222222222"
@@ -1834,6 +1855,7 @@ class TestBulkPublishStagedExecution:
         return ws, publisher, base, dep
 
     def test_one_bulk_call_per_batch_with_refresh_between(self):
+        """Publish each batch separately, refreshing deployed items and clearing item caches between stages."""
         ws, publisher, base, dep = self._workspace_with_two_items()
         two_batches = [[("base", base, publisher)], [("dep", dep, publisher)]]
 
@@ -1856,6 +1878,7 @@ class TestBulkPublishStagedExecution:
         assert ws._dynamic_var_cache == {"$workspace.$id": "wsid"}
 
     def test_single_batch_makes_no_refresh(self):
+        """Preserve the dynamic-variable cache and skip refreshes for a single batch."""
         ws, publisher, base, dep = self._workspace_with_two_items()
         single_batch = [[("base", base, publisher), ("dep", dep, publisher)]]
 
@@ -1977,6 +2000,7 @@ class TestBulkPublishStagedExecution:
         assert [call.args[3] for call in calls] == ["sqlendpoint", "sqlendpointid"]
 
     def test_catalog_wait_shares_one_deadline_across_attributes(self):
+        """Use one provisioning deadline for all requested catalog attributes."""
         workspace = SimpleNamespace(base_api_url="https://api/v1/workspaces/ws", endpoint=MagicMock())
         publisher = MirroredAzureDatabricksCatalogPublisher(workspace)
         item = SimpleNamespace(guid="catalog-guid")
@@ -1997,6 +2021,7 @@ class TestAsyncAttributesToWaitFor:
     """Map published items to asynchronously provisioned attributes that must be awaited."""
 
     def test_sqlendpoint_reference_mapped(self):
+        """Map a SQL endpoint reference to the source item's required provisioning wait."""
         env = {"find_replace": [{"replace_value": {"PPE": "$items.Lakehouse.LH.$sqlendpoint"}}]}
         ws = _graph_workspace(env, deployed_items={}, repository_items={})
         assert get_async_attributes_to_wait_for(ws, {"Lakehouse.LH"}) == {"Lakehouse.LH": {"sqlendpoint"}}
@@ -2008,11 +2033,13 @@ class TestAsyncAttributesToWaitFor:
         assert get_async_attributes_to_wait_for(ws, {"Lakehouse.LH"}) == {}
 
     def test_reference_outside_publish_set_ignored(self):
+        """Ignore async-attribute references to items outside the publish set."""
         env = {"find_replace": [{"replace_value": {"PPE": "$items.Lakehouse.LH.$sqlendpoint"}}]}
         ws = _graph_workspace(env, deployed_items={}, repository_items={})
         assert get_async_attributes_to_wait_for(ws, {"Notebook.NB"}) == {}
 
     def test_multiple_attributes_aggregated_per_source(self):
+        """Group required async attributes by their source item."""
         env = {
             "find_replace": [
                 {"replace_value": {"PPE": "$items.Lakehouse.LH.$sqlendpoint"}},
@@ -2056,6 +2083,7 @@ class TestWaitForItemAttributeProvisioning:
         return SimpleNamespace(base_api_url="https://api/v1/workspaces/ws", endpoint=endpoint)
 
     def test_returns_immediately_when_attribute_present(self):
+        """Stop polling after the first response when the requested attribute is available."""
         endpoint = MagicMock()
         endpoint.invoke.return_value = _lakehouse_response(connection_string="sql.endpoint.fabric")
         ws = self._fake_ws(endpoint)
@@ -2065,6 +2093,7 @@ class TestWaitForItemAttributeProvisioning:
         assert endpoint.invoke.call_count == 1
 
     def test_polls_until_attribute_provisioned(self):
+        """Retry provisioning checks until the requested attribute becomes available."""
         endpoint = MagicMock()
         endpoint.invoke.side_effect = [
             _lakehouse_response(provisioning_status="InProgress"),
@@ -2079,6 +2108,7 @@ class TestWaitForItemAttributeProvisioning:
         assert mock_retry.call_count == 1
 
     def test_catalog_deadline_reports_item_and_missing_attribute_without_claiming_failure(self, monkeypatch):
+        """Report a provisioning timeout with item and attribute details, not a provisioning failure."""
         endpoint = MagicMock()
         endpoint.invoke.return_value = _lakehouse_response(provisioning_status="InProgress")
         ws = self._fake_ws(endpoint)
@@ -2105,6 +2135,7 @@ class TestWaitForItemAttributeProvisioning:
         assert endpoint.invoke.call_count == 1
 
     def test_raises_on_failed_provisioning(self):
+        """Raise a publish-status error when provisioning explicitly fails."""
         endpoint = MagicMock()
         endpoint.invoke.return_value = _lakehouse_response(provisioning_status="Failed")
         ws = self._fake_ws(endpoint)
@@ -2113,6 +2144,7 @@ class TestWaitForItemAttributeProvisioning:
             FabricWorkspace._wait_for_item_attribute_provisioning(ws, "Lakehouse", "guid-1", "LH", "sqlendpoint")
 
     def test_noop_for_empty_guid(self):
+        """Skip provisioning checks when the item has no GUID."""
         endpoint = MagicMock()
         ws = self._fake_ws(endpoint)
 
@@ -2121,6 +2153,7 @@ class TestWaitForItemAttributeProvisioning:
         endpoint.invoke.assert_not_called()
 
     def test_noop_for_unmapped_attribute(self):
+        """Skip provisioning checks for attributes without an async-property mapping."""
         endpoint = MagicMock()
         ws = self._fake_ws(endpoint)
 
@@ -2186,8 +2219,158 @@ class TestBulkPublishPurgeData:
 class TestBulkPublishDeploymentPlan:
     """Tests for explicit deployment plan selection through the public API."""
 
+    @pytest.mark.parametrize("has_publishable_libraries", [True, False])
+    @pytest.mark.parametrize(
+        ("library_group", "environment", "expected_value_set"),
+        [
+            ("absent", "PROD", "PROD"),
+            ("explicit", "PROD", "PPE"),
+            ("fallback", "PROD", "PROD"),
+            ("absent", "UNKNOWN", "Default value set"),
+            ("no-plan", "PROD", "PROD"),
+        ],
+    )
+    def test_library_definitions_and_activation_across_plan_publishes(
+        self,
+        mock_endpoint,
+        temp_workspace_dir,
+        has_publishable_libraries,
+        library_group,
+        environment,
+        expected_value_set,
+    ):
+        """Verify activation order and single-pass replacement in each payload, with and without a plan."""
+        library_dir = create_test_item_dir(
+            temp_workspace_dir, None, "Vars", ItemType.VARIABLE_LIBRARY.value, "library-id"
+        )
+        (library_dir / "variables.json").write_text(
+            '{"variables": [{"name": "endpoint", "type": "String", "value": "api"}]}', encoding="utf-8"
+        )
+        (library_dir / "settings.json").write_text('{"valueSetsOrder": ["DEV", "STAGE", "PPE"]}', encoding="utf-8")
+        excluded_dir = create_test_item_dir(
+            temp_workspace_dir, None, "Excluded", ItemType.VARIABLE_LIBRARY.value, "excluded-id"
+        )
+        (excluded_dir / "settings.json").write_text('{"valueSetsOrder": ["PROD"]}', encoding="utf-8")
+        notebook_dir = create_test_item_dir(
+            temp_workspace_dir, None, "Consumer", ItemType.NOTEBOOK.value, "notebook-id"
+        )
+        (notebook_dir / "notebook-content.py").write_text(
+            'from notebookutils import variableLibrary\nendpoint = variableLibrary.getLibrary("Vars").endpoint\n',
+            encoding="utf-8",
+        )
+        plan_dir = create_test_item_dir(temp_workspace_dir, None, "Plan", ItemType.DEPLOYMENT_PLAN.value, "plan-id")
+        plan_contents = """
+groups:
+  - name: Consumer
+    logicalId: notebook-id
+    postActions:
+      - job:
+          logicalId: notebook-id
+"""
+        if library_group in {"explicit", "fallback"}:
+            plan_contents += "  - name: Vars\n    logicalId: library-id\n"
+            if library_group == "explicit":
+                plan_contents += "    options:\n      - ActiveValueSetName: PPE\n"
+        (plan_dir / "plan.yml").write_text(plan_contents, encoding="utf-8")
+        create_parameter_file(
+            temp_workspace_dir,
+            """
+find_replace:
+  - find_value: api
+    item_type: VariableLibrary
+    replace_value:
+      PROD: api-prod
+      UNKNOWN: api-prod
+  - find_value: STAGE
+    item_type: VariableLibrary
+    replace_value:
+      PROD: PROD
+""",
+        )
+        bodies = []
+        events = []
+        active_value_set = "DEV"
+        original_invoke = mock_endpoint.invoke.side_effect
+
+        def invoke(method, url, **kwargs):
+            """Capture publish payloads and verify the active value set when the plan request is submitted."""
+            nonlocal active_value_set
+            body = kwargs.get("body", {})
+            if method == "GET" and url.endswith("/folders"):
+                return {"header": {}, "body": {"value": []}}
+            if method == "PATCH" and "/VariableLibraries/" in url:
+                assert url.endswith("/VariableLibraries/library-guid")
+                active_value_set = body["properties"]["activeValueSetName"]
+                events.append("activate")
+                return {"body": {}}
+            if method == "POST" and "bulkImportDefinitions" in url:
+                bodies.append(body)
+                executes_plan = "deploymentPlan" in body["options"]
+                events.append("execute" if executes_plan else "publish")
+                if executes_plan and has_publishable_libraries:
+                    assert active_value_set == expected_value_set
+                details = (
+                    [
+                        {
+                            "itemType": ItemType.VARIABLE_LIBRARY.value,
+                            "itemDisplayName": "Vars",
+                            "itemId": "library-guid",
+                            "operationType": "Create",
+                        }
+                    ]
+                    if "Vars" in get_bulk_part_names(body)
+                    else []
+                )
+                return {"body": {"importItemDefinitionsDetails": details}}
+            return original_invoke(method, url, **kwargs)
+
+        mock_endpoint.invoke.side_effect = invoke
+        has_plan = library_group != "no-plan"
+        with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+            workspace = FabricWorkspace(
+                workspace_id=VALID_WORKSPACE_ID,
+                repository_directory=str(temp_workspace_dir),
+                item_type_in_scope=[
+                    ItemType.VARIABLE_LIBRARY.value,
+                    ItemType.NOTEBOOK.value,
+                    ItemType.DEPLOYMENT_PLAN.value,
+                ],
+                environment=environment,
+                token_credential=DummyTokenCredential(),
+            )
+            publish.publish_all_items(
+                workspace,
+                deployment_plan="Plan" if has_plan else None,
+                item_name_exclude_regex="^Excluded$" if has_publishable_libraries else "^(Excluded|Vars)$",
+            )
+
+        if has_publishable_libraries:
+            assert events == (["publish", "activate", "execute"] if has_plan else ["publish", "activate"])
+            assert len(bodies) == (2 if has_plan else 1)
+            for body in bodies:
+                contents = get_bulk_part_content(body, "/Vars.VariableLibrary/variables.json")
+                definition = json.loads(contents)
+                assert definition["variables"][0]["value"] == "api-prod"
+                assert "api-prod-prod" not in contents
+            assert workspace.repository_items[ItemType.VARIABLE_LIBRARY.value]["Vars"].guid == "library-guid"
+            assert active_value_set == expected_value_set
+            if has_plan:
+                assert get_bulk_part_names(bodies[0]) == {"Vars"}
+                assert "deploymentPlan" not in bodies[0]["options"]
+        else:
+            assert events == (["execute"] if has_plan else ["publish"])
+            assert len(bodies) == 1
+            assert "Vars" not in get_bulk_part_names(bodies[0])
+        assert all("Excluded" not in get_bulk_part_names(body) for body in bodies)
+        assert get_bulk_part_names(bodies[-1]) == (
+            {"Vars", "Consumer", "Plan"} if has_publishable_libraries else {"Consumer", "Plan"}
+        )
+        if has_plan:
+            assert bodies[-1]["options"]["deploymentPlan"] == {"logicalId": "plan-id", "referenceType": "ByLogicalId"}
+
     @pytest.mark.parametrize("plan_name", [None, "Missing", "Plan"], ids=["empty", "missing", "selected"])
     def test_resolves_plan_once(self, mock_endpoint, temp_workspace_dir, plan_name):
+        """Resolve plan selection once per publish call, including absent and invalid selections."""
         if plan_name == "Plan":
             create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         bodies = capture_bulk_bodies(mock_endpoint)
@@ -2215,6 +2398,7 @@ class TestBulkPublishDeploymentPlan:
 
     @pytest.mark.parametrize("selection", ["out_of_scope", "filtered"])
     def test_applies_existing_plan_without_publishing_it(self, mock_endpoint, temp_workspace_dir, selection):
+        """Execute an existing plan even when scope or filters exclude it from the publish payload."""
         create_test_item_dir(temp_workspace_dir, None, "Notebook", "Notebook", "notebook-id")
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         target_plan = {
@@ -2251,6 +2435,7 @@ class TestBulkPublishDeploymentPlan:
         }
 
     def test_rejects_target_only_plan(self, mock_endpoint, temp_workspace_dir):
+        """Reject plans present in the target workspace but missing from the repository."""
         create_test_item_dir(temp_workspace_dir, None, "Notebook", "Notebook", "notebook-id")
         bodies = capture_bulk_bodies(mock_endpoint)
         with (
@@ -2268,6 +2453,7 @@ class TestBulkPublishDeploymentPlan:
         assert bodies == []
 
     def test_selects_plan_and_resets_selection_on_next_call(self, mock_endpoint, temp_workspace_dir):
+        """Apply the named plan without retaining its selection for subsequent publish calls."""
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         create_test_item_dir(temp_workspace_dir, None, "Other", "DeploymentPlan", "other-id")
         bodies = capture_bulk_bodies(mock_endpoint)
@@ -2283,6 +2469,7 @@ class TestBulkPublishDeploymentPlan:
         assert bodies[1]["options"] == {"allowPairingByName": True}
 
     def test_rejects_missing_repository_plan(self, mock_endpoint, temp_workspace_dir):
+        """Reject a missing repository plan before submitting a bulk request."""
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         bodies = capture_bulk_bodies(mock_endpoint)
 
@@ -2296,6 +2483,7 @@ class TestBulkPublishDeploymentPlan:
 
     @pytest.mark.parametrize("selection", ["out_of_scope", "filtered"])
     def test_sends_repository_only_plan_to_api(self, mock_endpoint, temp_workspace_dir, selection):
+        """Submit a repository plan's logical ID even when the plan itself is not published."""
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         create_test_item_dir(temp_workspace_dir, None, "Notebook", "Notebook", "notebook-id")
         bodies = capture_bulk_bodies(mock_endpoint)
@@ -2320,6 +2508,7 @@ class TestBulkPublishDeploymentPlan:
         ],
     )
     def test_rejects_invalid_plan_name(self, mock_endpoint, temp_workspace_dir, name, message):
+        """Reject blank and non-string plan names with the expected validation error."""
         with (
             patched_workspace(mock_endpoint, temp_workspace_dir) as ws,
             pytest.raises(InputError, match=message),
@@ -2327,6 +2516,7 @@ class TestBulkPublishDeploymentPlan:
             publish.publish_all_items(ws, deployment_plan=name)
 
     def test_rejects_standard_publishing(self, mock_endpoint, temp_workspace_dir):
+        """Reject plan execution in standard mode before publishing items or folders."""
         bodies = capture_bulk_bodies(mock_endpoint)
         with (
             extra_flags(),
@@ -2344,6 +2534,7 @@ class TestBulkPublishDeploymentPlan:
 
     @pytest.mark.parametrize("reason", ["unsupported_type", "unfiltered_variable"])
     def test_rejects_plan_when_bulk_falls_back_to_standard(self, mock_endpoint, temp_workspace_dir, reason):
+        """Reject plan execution when bulk restrictions force a fallback to standard publishing."""
         item_type = "Warehouse" if reason == "unsupported_type" else "Notebook"
         create_test_item_dir(temp_workspace_dir, None, "TestItem", item_type, "item-id")
         if reason == "unfiltered_variable":
@@ -2370,6 +2561,7 @@ class TestBulkPublishDeploymentPlan:
         assert bodies == []
 
     def test_rejects_multiple_batches_before_publishing(self, mock_endpoint, temp_workspace_dir):
+        """Reject plans requiring multiple bulk batches before sending any publish request."""
         create_test_item_dir(temp_workspace_dir, None, "Plan", "DeploymentPlan", "plan-id")
         bodies = capture_bulk_bodies(mock_endpoint)
         with (

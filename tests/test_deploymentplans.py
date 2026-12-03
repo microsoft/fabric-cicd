@@ -22,17 +22,20 @@ from fabric_cicd._items._variablelibrary import VariableLibraryPublisher
 
 @pytest.mark.parametrize("name", ["Plan", " Plan "])
 def test_validate_deployment_plan_returns_valid_name(name):
+    """Accept nonblank plan names without changing whitespace."""
     assert validate_deployment_plan(name) == name
 
 
 @pytest.mark.parametrize("name", ["", " ", "\t\n"])
 def test_validate_deployment_plan_rejects_blank_name(name):
+    """Reject empty and whitespace-only plan names."""
     with pytest.raises(InputError, match="'deployment_plan' must be a non-empty string"):
         validate_deployment_plan(name)
 
 
 @pytest.mark.parametrize("name", [None, 123, False, [], {}])
 def test_validate_deployment_plan_rejects_non_string_name(name):
+    """Reject plan names that are not strings."""
     with pytest.raises(InputError, match="The provided deployment_plan is not of type string"):
         validate_deployment_plan(name)
 
@@ -60,9 +63,11 @@ def make_plan(name="Plan", logical_id="00000000-0000-0000-0000-000000000000"):
 
 @pytest.mark.parametrize("has_plan_references", [True, False])
 @pytest.mark.parametrize("has_publishable_libraries", [True, False])
+@pytest.mark.parametrize("has_deployment_plan", [True, False])
 def test_bulk_plan_reimports_variable_libraries_after_activation(
-    mocker, has_plan_references, has_publishable_libraries
+    mocker, has_plan_references, has_publishable_libraries, has_deployment_plan
 ):
+    """Verify library activation order, filtering, and cache invalidation with and without a plan."""
     library = Item(ItemType.VARIABLE_LIBRARY.value, "Vars", "", "library-id")
     unreferenced_library = Item(ItemType.VARIABLE_LIBRARY.value, "OtherVars", "", "other-library-id")
     excluded_library = Item(ItemType.VARIABLE_LIBRARY.value, "ExcludedVars", "", "excluded-library-id")
@@ -70,7 +75,7 @@ def test_bulk_plan_reimports_variable_libraries_after_activation(
     notebook = Item(ItemType.NOTEBOOK.value, "Notebook", "", "notebook-id")
     plan = make_plan()
     workspace = make_workspace(
-        "Plan",
+        "Plan" if has_deployment_plan else None,
         {
             ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan},
             ItemType.VARIABLE_LIBRARY.value: libraries,
@@ -95,8 +100,12 @@ def test_bulk_plan_reimports_variable_libraries_after_activation(
         return_value=[(1, ItemType.VARIABLE_LIBRARY), (2, ItemType.NOTEBOOK)],
     )
     mocker.patch.object(ItemPublisher, "create", side_effect=[library_publisher, notebook_publisher])
-    plan_options = {"deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"}}
-    selections = {library.name: "PROD"} if has_plan_references else {}
+    plan_options = (
+        {"deploymentPlan": {"logicalId": plan.logical_id, "referenceType": "ByLogicalId"}}
+        if has_deployment_plan
+        else {}
+    )
+    selections = {library.name: "PROD"} if has_deployment_plan and has_plan_references else {}
     mocker.patch("fabric_cicd._items._deploymentplans.set_deployment_plan", return_value=(plan_options, selections))
     events = MagicMock()
     events.attach_mock(workspace._publish_items, "publish")
@@ -110,7 +119,7 @@ def test_bulk_plan_reimports_variable_libraries_after_activation(
         if has_publishable_libraries
         else []
     )
-    preliminary_publish = has_plan_references and has_publishable_libraries
+    preliminary_publish = has_deployment_plan and has_publishable_libraries
     assert workspace._publish_items.call_count == (2 if preliminary_publish else 1)
     if preliminary_publish:
         assert workspace._publish_items.call_args_list[0].args[0] == library_contexts
@@ -136,6 +145,7 @@ def test_bulk_plan_reimports_variable_libraries_after_activation(
 
 
 def test_get_plan_variable_libraries_matches_group_ids_and_preserves_selections():
+    """Match libraries by group logical ID and preserve explicit or unspecified value-set selections."""
     plan = make_plan()
     plan_file = MagicMock()
     plan_file.name = "plan.yml"
@@ -183,8 +193,9 @@ groups:
     workspace.endpoint.invoke.assert_not_called()
 
 
-@pytest.mark.parametrize("contents", ["groups: []", "version: 1.0.0"])
+@pytest.mark.parametrize("contents", ["groups: []", "groups: null", "version: 1.0.0"])
 def test_get_plan_variable_libraries_without_references(contents):
+    """Return no library selections for empty, null, or missing plan groups."""
     plan = make_plan()
     plan_file = MagicMock()
     plan_file.name = "plan.yml"
@@ -195,7 +206,50 @@ def test_get_plan_variable_libraries_without_references(contents):
     assert _get_plan_variable_libraries(workspace, plan) == {}
 
 
+def test_get_plan_variable_libraries_with_null_options():
+    """Treat null library options as an unspecified value-set selection."""
+    plan = make_plan()
+    plan.item_files[0].contents = """
+groups:
+  - name: Vars
+    logicalId: library-id
+    options: null
+"""
+    library = Item(ItemType.VARIABLE_LIBRARY.value, "Vars", "", "", logical_id="library-id")
+    workspace = make_workspace(
+        plan.name,
+        {
+            ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan},
+            ItemType.VARIABLE_LIBRARY.value: {library.name: library},
+        },
+    )
+
+    assert _get_plan_variable_libraries(workspace, plan) == {library.name: None}
+
+
+@pytest.mark.parametrize(
+    "contents",
+    ["groups: false", "groups:\n  - logicalId: library-id\n    options: false"],
+)
+def test_get_plan_variable_libraries_does_not_normalize_non_nullable_invalid_collections(contents):
+    """Keep rejecting invalid collection values other than null."""
+    plan = make_plan()
+    plan.item_files[0].contents = contents
+    library = Item(ItemType.VARIABLE_LIBRARY.value, "Vars", "", "", logical_id="library-id")
+    workspace = make_workspace(
+        plan.name,
+        {
+            ItemType.DEPLOYMENT_PLAN.value: {plan.name: plan},
+            ItemType.VARIABLE_LIBRARY.value: {library.name: library},
+        },
+    )
+
+    with pytest.raises(TypeError):
+        _get_plan_variable_libraries(workspace, plan)
+
+
 def test_get_plan_variable_libraries_requires_plan_file():
+    """Report a missing plan definition file."""
     plan = make_plan()
     plan.item_files = []
     workspace = make_workspace()
@@ -205,6 +259,7 @@ def test_get_plan_variable_libraries_requires_plan_file():
 
 
 def test_get_plan_variable_libraries_rejects_invalid_yaml():
+    """Report malformed YAML in the plan definition."""
     plan = make_plan()
     plan_file = MagicMock()
     plan_file.name = "plan.yml"
@@ -217,10 +272,12 @@ def test_get_plan_variable_libraries_rejects_invalid_yaml():
 
 
 def test_set_deployment_plan_returns_no_options_without_selection():
+    """Return empty options and selections when no plan is selected."""
     assert set_deployment_plan(make_workspace()) == ({}, {})
 
 
 def test_set_deployment_plan_rejects_same_name_of_another_type():
+    """Reject a selected name that belongs only to a non-plan item."""
     notebook = Item(ItemType.NOTEBOOK.value, "Plan", "", "", logical_id="notebook-id")
     workspace = make_workspace("Plan", {ItemType.NOTEBOOK.value: {"Plan": notebook}})
 
@@ -229,6 +286,7 @@ def test_set_deployment_plan_rejects_same_name_of_another_type():
 
 
 def test_set_deployment_plan_uses_repository_id_without_target_lookup():
+    """Resolve the plan's logical ID from the repository without querying the target."""
     repository_items = {ItemType.DEPLOYMENT_PLAN.value: {"Plan": make_plan(logical_id="repository-id")}}
     deployed_items = MagicMock()
     workspace = make_workspace("Plan", repository_items, deployed_items)
@@ -244,6 +302,7 @@ def test_set_deployment_plan_uses_repository_id_without_target_lookup():
 
 
 def test_set_deployment_plan_requires_repository_plan_before_other_lookups():
+    """Reject a missing repository plan before accessing target items or APIs."""
     deployed_items = MagicMock()
     workspace = make_workspace("Plan", deployed_items=deployed_items)
 
@@ -265,6 +324,7 @@ def test_set_deployment_plan_requires_repository_plan_before_other_lookups():
     ids=["no-plan", "unselected-plan", "selected-plan", "plan-with-item-options"],
 )
 def test_bulk_publish_combines_plan_and_item_options(include_plan, select_plan, item_options):
+    """Merge selected-plan and per-item options without mutating the supplied plan options."""
     plan = make_plan()
     workspace = make_workspace(
         plan.name if select_plan else None,
@@ -291,6 +351,7 @@ def test_bulk_publish_combines_plan_and_item_options(include_plan, select_plan, 
 
 
 def test_bulk_publish_propagates_api_error_for_repository_only_plan():
+    """Propagate the API error when the target cannot resolve the repository plan."""
     plan = make_plan()
     workspace = make_workspace("Plan", {ItemType.DEPLOYMENT_PLAN.value: {"Plan": plan}})
     api_error = RuntimeError(f"Deployment plan artifact with LogicalId {plan.logical_id} was not found in Git")
@@ -315,6 +376,7 @@ def test_bulk_publish_propagates_api_error_for_repository_only_plan():
 
 
 def test_bulk_publish_validates_plan_with_no_publishable_items(mocker):
+    """Validate the selected plan even when no items will be published."""
     workspace = make_workspace("Missing")
     mocker.patch.object(ItemPublisher, "get_item_types_to_publish", return_value=[])
 
@@ -325,6 +387,7 @@ def test_bulk_publish_validates_plan_with_no_publishable_items(mocker):
 
 
 def test_bulk_publish_selects_named_plan_among_multiple_plans():
+    """Submit the selected plan's logical ID when multiple plans are available."""
     workspace = make_workspace()
     first, selected = make_plan(), make_plan("Selected", "selected-id")
     workspace.deployment_plan = selected.name
