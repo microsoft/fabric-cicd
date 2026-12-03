@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Eventstream source recovery, exercised through the real standard and bulk publishing paths."""
+"""Eventstream source recovery in standard publishing and bulk compatibility checks."""
 
 from pathlib import Path
 from threading import Barrier
@@ -11,13 +11,12 @@ from unittest.mock import MagicMock
 import pytest
 
 from fabric_cicd import constants, publish_all_items
-from fabric_cicd._common._exceptions import PublishError
+from fabric_cicd._common._exceptions import InputError, PublishError
 from fabric_cicd._common._fabric_endpoint import handle_retry
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher
 from fabric_cicd._items._environment import EnvironmentPublisher
 from fabric_cicd._items._eventstream import EventstreamPublisher
-from fabric_cicd._items._semanticmodel import SemanticModelPublisher
 from fabric_cicd.constants import FeatureFlag
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
@@ -122,7 +121,7 @@ class Deployment:
             return {"body": {"value": []}}
         pytest.fail(f"Unexpected API call: {method} {url}")
 
-    def run(self, mode):
+    def run(self, mode="standard"):
         self.workspace.bulk_publish_enabled = mode == "bulk"
         if mode == "bulk":
             return ItemPublisher.publish_all_bulk(self.workspace)
@@ -158,8 +157,7 @@ def deployment(monkeypatch, mocker):
     return d
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_pause_update_resume_and_preserve_inactive_sources(deployment, mode):
+def test_pause_update_resume_and_preserve_inactive_sources(deployment):
     d = deployment
     item = d.add_item(
         sources=[
@@ -169,7 +167,7 @@ def test_pause_update_resume_and_preserve_inactive_sources(deployment, mode):
             d.source("stopped", "Stopped"),
         ]
     )
-    d.run(mode)
+    d.run()
 
     assert [url.split("/")[-2] for url, _ in d.actions("/pause")] == ["hub", "sample"]
     assert [kwargs["body"] for _, kwargs in d.actions("/resume")] == [
@@ -191,32 +189,27 @@ def test_pause_update_resume_and_preserve_inactive_sources(deployment, mode):
     }
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize("case", ["flag-off", "new", "empty"])
-def test_no_source_calls_when_not_needed(deployment, mode, case, mocker):
+def test_no_source_calls_when_not_needed(deployment, case, mocker):
     d = deployment
     if case != "empty":
         d.add_item(new=case == "new")
     if case == "flag-off":
         constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value)
         mocker.patch.object(
-            EventstreamPublisher, "publish_context", side_effect=AssertionError("source management invoked")
+            EventstreamPublisher, "pause_sources", side_effect=AssertionError("source management invoked")
         )
-    d.run(mode)
+    d.run()
     assert not any("/eventstreams/" in url for _, url, _ in d.calls)
-    if case == "new" and mode == "standard":
+    if case == "new":
         assert len(d.actions("/items")) == 1
     else:
         assert len(d.imports()) == (0 if case == "empty" else 1)
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-@pytest.mark.parametrize("flag_enabled", [False, True])
 @pytest.mark.parametrize("filter_name", ["selection", "name", "folder-exclude", "folder-include"])
-def test_filters_precede_all_source_side_effects(deployment, mode, filter_name, flag_enabled):
+def test_filters_precede_all_source_side_effects(deployment, filter_name):
     d = deployment
-    if not flag_enabled:
-        constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value)
     item = d.add_item()
     item.folder_path = "/excluded/child"
     if filter_name == "selection":
@@ -227,12 +220,11 @@ def test_filters_precede_all_source_side_effects(deployment, mode, filter_name, 
         d.workspace.publish_folder_path_exclude_regex = "^/excluded$"
     else:
         d.workspace.publish_folder_path_to_include = "/included"
-    d.run(mode)
+    d.run()
     assert item.skip_publish
     assert not d.calls
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize(
     ("initial", "settled", "pauses"),
     [
@@ -241,19 +233,18 @@ def test_filters_precede_all_source_side_effects(deployment, mode, filter_name, 
         ("Pausing", "Paused", 0),
     ],
 )
-def test_preexisting_transitions_settle_before_publish(deployment, mode, initial, settled, pauses):
+def test_preexisting_transitions_settle_before_publish(deployment, initial, settled, pauses):
     d = deployment
     item = d.add_item(sources=[d.source("source", initial)])
     d.transitions[item.guid, "source"] = [settled]
-    d.run(mode)
+    d.run()
     assert len(d.actions("/pause")) == pauses
     assert len(d.actions("/resume")) == pauses
     assert len(d.imports()) == 1
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize("stale_status", ["Running", "missing"])
-def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, mode, stale_status):
+def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, stale_status):
     d = deployment
     item = d.add_item()
     stale_returned = False
@@ -267,13 +258,12 @@ def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, mode
         return d.invoke(method, url, **kwargs)
 
     d.workspace.endpoint.invoke.side_effect = invoke
-    d.run(mode)
+    d.run()
     assert len(d.imports()) == 1
     assert len(d.actions("/resume")) == 1
     assert d.sources[item.guid][0]["status"] == "Running"
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize(
     ("failed_source", "accepted", "resume_fails"),
     [
@@ -284,7 +274,7 @@ def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, mode
     ],
 )
 def test_partial_setup_failure_recovers_attempts_including_lost_responses(
-    deployment, mode, accepted, failed_source, resume_fails
+    deployment, accepted, failed_source, resume_fails
 ):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("second"), d.source("unattempted")])
@@ -295,8 +285,8 @@ def test_partial_setup_failure_recovers_attempts_including_lost_responses(
     if resume_fails:
         d.resume_errors["first"] = RuntimeError("recovery rejected")
     with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run(mode)
-    primary = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    primary = caught.value.errors[0][1]
     assert primary is error
     assert not d.imports()
     attempted = ["first"] if failed_source == "first" else ["first", "second"]
@@ -309,18 +299,17 @@ def test_partial_setup_failure_recovers_attempts_including_lost_responses(
     assert statuses["unattempted"] == "Running"
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize("publish_fails", [False, True])
-def test_attempt_all_recovery_and_preserve_primary_failure(deployment, mode, publish_fails, caplog):
+def test_attempt_all_recovery_and_preserve_primary_failure(deployment, publish_fails, caplog):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
     d.resume_errors["first"] = RuntimeError("resume rejected")
     if publish_fails:
         d.publish_error = RuntimeError("definition rejected")
     with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run(mode)
+        d.run()
     if publish_fails:
-        primary = caught.value.errors[0][1] if mode == "standard" else caught.value
+        primary = caught.value.errors[0][1]
         assert primary is d.publish_error
     else:
         assert "Recover Eventstream" in str(caught.value) + str(caught.value.additional_info)
@@ -330,8 +319,7 @@ def test_attempt_all_recovery_and_preserve_primary_failure(deployment, mode, pub
     assert len(d.imports()) == 1
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_lost_pause_response_recovers_despite_delayed_transition(deployment, mode, caplog):
+def test_lost_pause_response_recovers_despite_delayed_transition(deployment, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("delayed"), d.source("unattempted")])
     error = RuntimeError("pause response lost")
@@ -345,8 +333,8 @@ def test_lost_pause_response_recovers_despite_delayed_transition(deployment, mod
 
     d.on_pause = delay_pause_visibility
     with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run(mode)
-    primary = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    primary = caught.value.errors[0][1]
     assert primary is error
     assert not d.imports()
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first", "delayed"]
@@ -355,16 +343,15 @@ def test_lost_pause_response_recovers_despite_delayed_transition(deployment, mod
     assert "resume it manually" not in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(deployment, mode, monkeypatch, caplog):
+def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(deployment, monkeypatch, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("uncertain")])
     error = RuntimeError("pause response lost")
     d.pause_errors["uncertain"] = error
     monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
     with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run(mode)
-    primary = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    primary = caught.value.errors[0][1]
     assert primary is error
     assert not d.imports()
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first"]
@@ -375,36 +362,33 @@ def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(depl
     assert "resume it manually" in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_publish_failure_recovers_sources_without_retrying(deployment, mode):
+def test_publish_failure_recovers_sources_without_retrying(deployment):
     d = deployment
     item = d.add_item()
     d.publish_error = RuntimeError("definition rejected")
     with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run(mode)
-    primary = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    primary = caught.value.errors[0][1]
     assert primary is d.publish_error
     assert len(d.imports()) == 1
     assert len(d.actions("/resume")) == 1
     assert d.sources[item.guid][0]["status"] == "Running"
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize("source_type", ["NewSourceType", None])
-def test_source_types_are_not_filtered_by_the_library(deployment, mode, source_type):
+def test_source_types_are_not_filtered_by_the_library(deployment, source_type):
     d = deployment
     source = d.source("source", source_type=source_type)
     if source_type is None:
         del source["type"]
     d.add_item(sources=[source])
-    d.run(mode)
+    d.run()
     assert len(d.actions("/pause")) == 1
     assert [kwargs["body"] for _, kwargs in d.actions("/resume")] == [{"startType": "WhenLastStopped"}]
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
 @pytest.mark.parametrize("replaced", [False, True])
-def test_missing_source_reports_error_and_recovers_other_sources(deployment, mode, replaced):
+def test_missing_source_reports_error_and_recovers_other_sources(deployment, replaced):
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
     d.remove_on_publish.add("source")
@@ -418,8 +402,8 @@ def test_missing_source_reports_error_and_recovers_other_sources(deployment, mod
 
     d.workspace.endpoint.invoke.side_effect = invoke
     with pytest.raises(PublishError) as caught:
-        d.run(mode)
-    recovery_error = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    recovery_error = caught.value.errors[0][1]
     assert len(recovery_error.errors) == 1
     assert "source 'source'" in recovery_error.errors[0][0]
     assert "missing" in str(recovery_error.errors[0][1])
@@ -429,8 +413,7 @@ def test_missing_source_reports_error_and_recovers_other_sources(deployment, mod
         assert next(s for s in d.sources[item.guid] if s["id"] == "replacement")["status"] == "Paused"
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_recovery_read_failure_does_not_skip_other_sources(deployment, mode):
+def test_recovery_read_failure_does_not_skip_other_sources(deployment):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
     failed = False
@@ -445,57 +428,53 @@ def test_recovery_read_failure_does_not_skip_other_sources(deployment, mode):
 
     d.workspace.endpoint.invoke.side_effect = invoke
     with pytest.raises(PublishError):
-        d.run(mode)
+        d.run()
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["second"]
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_polling_timeout_is_bounded_and_prevents_definition_update(deployment, mode, monkeypatch, mocker):
+def test_polling_timeout_is_bounded_and_prevents_definition_update(deployment, monkeypatch, mocker):
     d = deployment
     d.add_item(sources=[d.source("source", "Updating")])
     clock = d.clock
     monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
     retry = mocker.patch("fabric_cicd._items._eventstream.handle_retry", side_effect=handle_retry)
     with pytest.raises(Exception, match=r"Maximum execution duration|Failed to publish"):
-        d.run(mode)
+        d.run()
     assert 3 <= clock.now < 23
     assert retry.call_args.kwargs["max_duration"] == 3
     assert not d.imports()
     assert not d.actions("/pause")
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_terminal_pause_failure_aborts_and_is_reported(deployment, mode, caplog):
+def test_terminal_pause_failure_aborts_and_is_reported(deployment, caplog):
     d = deployment
     d.add_item()
     d.after_pause["source"] = "PauseFailed"
     with pytest.raises((PublishError, RuntimeError)):
-        d.run(mode)
+        d.run()
     assert not d.imports()
     assert "pausefailed" in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_stuck_pause_does_not_skip_other_recovery(deployment, mode, monkeypatch, caplog):
+def test_stuck_pause_does_not_skip_other_recovery(deployment, monkeypatch, caplog):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
     monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
     d.after_pause["second"] = "Pausing"
     with pytest.raises(Exception, match=r"Maximum execution duration|Failed to publish"):
-        d.run(mode)
+        d.run()
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first"]
     assert not d.imports()
     assert "resume it manually" in caplog.text
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-def test_all_recovery_errors_are_reported(deployment, mode):
+def test_all_recovery_errors_are_reported(deployment):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
     d.resume_errors = {"first": RuntimeError("first resume failed"), "second": RuntimeError("second resume failed")}
     with pytest.raises(PublishError) as caught:
-        d.run(mode)
-    recovery_error = caught.value.errors[0][1] if mode == "standard" else caught.value
+        d.run()
+    recovery_error = caught.value.errors[0][1]
     assert len(recovery_error.errors) == 2
     assert "first" in recovery_error.additional_info
     assert "second" in recovery_error.additional_info
@@ -513,119 +492,64 @@ def test_parallel_standard_contexts_have_independent_attempt_tracking(deployment
     assert {url.split("/")[-2] for url, _ in d.actions("/resume")} == {"first-source", "second-source"}
 
 
-def test_bulk_partial_setup_across_eventstreams_recovers_all_attempts(deployment):
-    d = deployment
-    d.add_item("first", sources=[d.source("first-source")])
-    d.add_item("second", sources=[d.source("second-source")])
-    d.add_item("third", sources=[d.source("third-source")])
-    d.pause_errors["second-source"] = RuntimeError("lost pause response")
-    d.accept_pause_on_error.add("second-source")
-    with pytest.raises(RuntimeError, match="lost pause response"):
-        d.run("bulk")
-    assert not d.imports()
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first-source", "second-source"]
-
-
 def stage_dependencies(deployment, mocker, edges):
     deployment.workspace.contains_param_item_vars = True
     mocker.patch("fabric_cicd._items._bulk_publish_utils.build_dynamic_variable_dependency_graph", return_value=edges)
     mocker.patch("fabric_cicd._items._bulk_publish_utils.get_async_attributes_to_wait_for", return_value={})
 
 
-@pytest.mark.parametrize("failure", ["recovery", "setup", "import"])
-def test_bulk_failure_finalizes_only_completed_batches(deployment, mocker, failure, caplog):
-    d = deployment
-    earlier = d.add_item("earlier", "Environment")
-    current = d.add_item("current", "Environment")
-    future = d.add_item("future", "Environment")
-    d.add_item("current-stream", sources=[d.source("current-source")])
-    d.add_item("future-stream", sources=[d.source("future-source")])
-    d.add_item("model", "SemanticModel")
-    stage_dependencies(
-        d,
-        mocker,
-        [
-            ("Environment.current", "Environment.earlier"),
-            ("Eventstream.current-stream", "Environment.earlier"),
-            ("SemanticModel.model", "Environment.earlier"),
-            ("Environment.future", "Eventstream.current-stream"),
-            ("Eventstream.future-stream", "Eventstream.current-stream"),
-        ],
-    )
-    binding = mocker.patch.object(
-        SemanticModelPublisher, "post_publish_all", side_effect=RuntimeError("binding failed")
-    )
-    if failure == "recovery":
-        d.resume_errors["current-source"] = RuntimeError("recovery failed")
-    elif failure == "setup":
-        d.pause_errors["current-source"] = RuntimeError("setup failed")
-    else:
-        original_invoke = d.workspace.endpoint.invoke.side_effect
-
-        def invoke(method, url, **kwargs):
-            if len(d.actions("/bulkImportDefinitions")) == 1 and url.endswith("/bulkImportDefinitions"):
-                d.publish_error = RuntimeError("second import failed")
-            return original_invoke(method, url, **kwargs)
-
-        d.workspace.endpoint.invoke.side_effect = invoke
-    with pytest.raises((PublishError, RuntimeError)) as caught:
-        d.run("bulk")
-    assert "binding failed" not in str(caught.value)
-    submitted = [url for url, _ in d.actions("/staging/publish?beta=False")]
-    expected = [earlier, current] if failure == "recovery" else [earlier]
-    assert submitted == [
-        f"{d.workspace.base_api_url}/environments/{item.guid}/staging/publish?beta=False" for item in expected
-    ]
-    assert not future.skip_publish
-    assert [url.split("/")[-2] for url, _ in d.actions("/pause")] == ["current-source"]
-    assert len(d.actions("/bulkImportDefinitions")) == (1 if failure == "setup" else 2)
-    assert binding.call_count == (1 if failure == "recovery" else 0)
-    if failure == "recovery":
-        assert "binding failed" in caplog.text
-
-
-def test_multiple_dependency_batches_recover_before_next_import(deployment, mocker):
-    d = deployment
-    environment = d.add_item("environment", "Environment")
-    d.add_item("first", sources=[d.source("first-source")])
-    d.add_item("second", sources=[d.source("second-source")])
-    stage_dependencies(d, mocker, [("Eventstream.second", "Eventstream.first")])
-    d.run("bulk")
-    calls = [url for _, url, _ in d.calls]
-    imports = [i for i, url in enumerate(calls) if url.endswith("/bulkImportDefinitions")]
-    first_resume = next(i for i, url in enumerate(calls) if url.endswith("/first-source/resume"))
-    second_pause = next(i for i, url in enumerate(calls) if url.endswith("/second-source/pause"))
-    assert len(imports) == 2
-    assert imports[0] < first_resume < second_pause < imports[1]
-    assert len(d.actions("/resume")) == 2
-    staging_url = f"{d.workspace.base_api_url}/environments/{environment.guid}/staging/publish?beta=False"
-    assert [url for url, _ in d.actions("/staging/publish?beta=False")] == [staging_url]
-    assert calls.index(staging_url) > imports[1]
-    d.workspace._refresh_deployed_items.assert_called_once()
-
-
 @pytest.mark.parametrize("flag_enabled", [False, True])
-def test_bulk_without_eventstreams_never_enters_lifecycle(deployment, mocker, flag_enabled):
+def test_bulk_without_eventstreams_never_enters_lifecycle(deployment, flag_enabled):
     d = deployment
     d.add_item("notebook", "Notebook")
     if not flag_enabled:
         constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value)
-    context = mocker.patch.object(ItemPublisher, "publish_context", side_effect=AssertionError("unexpected context"))
-    d.run("bulk")
-    context.assert_not_called()
+    publish_all_items(d.workspace)
     assert len(d.imports()) == 1
 
 
-def test_bulk_excluded_eventstreams_leave_unrelated_publishers_on_original_path(deployment, mocker):
+@pytest.mark.parametrize("exclusion", ["selection", "name", "folder-exclude", "folder-include", "scope"])
+def test_bulk_excluded_eventstreams_leave_unrelated_publishers_on_original_path(deployment, exclusion):
     d = deployment
-    d.add_item()
+    item = d.add_item()
+    item.folder_path = "/excluded/child"
     d.add_item("notebook", "Notebook")
-    d.workspace.items_to_include = ["notebook.Notebook"]
-    context = mocker.patch.object(ItemPublisher, "publish_context", side_effect=AssertionError("unexpected context"))
-    d.run("bulk")
-    context.assert_not_called()
+    selections = {}
+    if exclusion == "selection":
+        constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_ITEMS_TO_INCLUDE.value)
+        selections["items_to_include"] = ["NOTEBOOK.notebook"]
+    elif exclusion == "name":
+        selections["item_name_exclude_regex"] = "^stream$"
+    elif exclusion == "folder-exclude":
+        constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_EXCLUDE_FOLDER.value)
+        selections["folder_path_exclude_regex"] = "^/excluded$"
+    elif exclusion == "folder-include":
+        constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_INCLUDE_FOLDER.value)
+        selections["folder_path_to_include"] = ["/included"]
+    else:
+        d.workspace.item_type_in_scope = ["Notebook"]
+    publish_all_items(d.workspace, **selections)
     assert len(d.imports()) == 1
-    assert not d.actions("/pause")
+    assert not any("/eventstreams/" in url for _, url, _ in d.calls)
+
+
+@pytest.mark.parametrize("new", [False, True])
+@pytest.mark.parametrize("entry_point", ["public", "bulk"])
+def test_bulk_source_pause_is_rejected_before_any_publish_side_effects(deployment, mocker, new, entry_point):
+    d = deployment
+    d.add_item(new=new)
+    d.add_item("environment", "Environment")
+    pre = mocker.patch.object(EnvironmentPublisher, "pre_publish_all")
+    post = mocker.patch.object(EnvironmentPublisher, "post_publish_all")
+    publish = publish_all_items if entry_point == "public" else ItemPublisher.publish_all_bulk
+    with pytest.raises(InputError, match="standard publishing only.*Disable 'enable_bulk_publish'"):
+        publish(d.workspace)
+    pre.assert_not_called()
+    post.assert_not_called()
+    d.workspace._publish_folders.assert_not_called()
+    d.workspace._publish_item.assert_not_called()
+    d.workspace._publish_items.assert_not_called()
+    assert not any(method != "GET" for method, _, _ in d.calls)
 
 
 def test_flag_off_bulk_failure_keeps_existing_post_publish_behavior(deployment, mocker):
@@ -646,12 +570,12 @@ def test_flag_off_standard_failure_keeps_existing_post_publish_behavior(deployme
     d.add_item()
     constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value)
     d.publish_error = RuntimeError("update failed")
-    context = mocker.patch.object(EventstreamPublisher, "publish_context")
+    pause = mocker.patch.object(EventstreamPublisher, "pause_sources")
     post = mocker.patch.object(EventstreamPublisher, "post_publish_all")
     with pytest.raises(PublishError) as caught:
         d.run("standard")
     assert caught.value.errors[0][1] is d.publish_error
-    context.assert_not_called()
+    pause.assert_not_called()
     post.assert_called_once_with()
     assert len(d.imports()) == 1
     assert not any("/eventstreams/" in url for _, url, _ in d.calls)
@@ -664,8 +588,7 @@ def test_flag_off_bulk_batches_bypass_source_management(deployment, mocker, impo
     d.add_item("second", sources=[d.source("second-source")])
     constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value)
     stage_dependencies(d, mocker, [("Eventstream.second", "Eventstream.first")])
-    context = mocker.patch.object(EventstreamPublisher, "publish_context")
-    recovery = mocker.patch.object(ItemPublisher, "_post_publish_completed_items")
+    pause = mocker.patch.object(EventstreamPublisher, "pause_sources")
     post = mocker.patch.object(EventstreamPublisher, "post_publish_all")
     original_invoke = d.workspace.endpoint.invoke.side_effect
 
@@ -682,16 +605,14 @@ def test_flag_off_bulk_batches_bypass_source_management(deployment, mocker, impo
     else:
         d.run("bulk")
         post.assert_called_once_with()
-    context.assert_not_called()
-    recovery.assert_not_called()
+    pause.assert_not_called()
     assert len(d.imports()) == 2
     assert not any("/eventstreams/" in url for _, url, _ in d.calls)
     d.workspace._refresh_deployed_items.assert_called_once()
 
 
-@pytest.mark.parametrize("mode", ["standard", "bulk"])
-@pytest.mark.parametrize("pause_enabled", [False, True])
-def test_public_publish_selects_both_modes_with_source_pause_flag(deployment, mode, pause_enabled):
+@pytest.mark.parametrize(("mode", "pause_enabled"), [("standard", False), ("standard", True), ("bulk", False)])
+def test_public_publish_selects_compatible_mode_with_source_pause_flag(deployment, mode, pause_enabled):
     d = deployment
     d.add_item()
     if mode == "standard":
@@ -705,16 +626,12 @@ def test_public_publish_selects_both_modes_with_source_pause_flag(deployment, mo
     assert len(d.actions("/resume")) == (1 if pause_enabled else 0)
 
 
-def test_bulk_finalization_attempts_remaining_publishers_after_post_failure(deployment, mocker, caplog):
+def test_bulk_fallback_to_standard_still_pauses_sources(deployment, mocker):
     d = deployment
     d.add_item()
-    d.add_item("env", "Environment")
-    d.add_item("model", "SemanticModel")
-    d.resume_errors["source"] = RuntimeError("resume failed")
-    mocker.patch.object(EnvironmentPublisher, "post_publish_all", side_effect=RuntimeError("staging failed"))
-    binding = mocker.patch.object(SemanticModelPublisher, "post_publish_all")
-    with pytest.raises(PublishError) as caught:
-        d.run("bulk")
-    assert "resume failed" in caught.value.additional_info
-    binding.assert_called_once_with()
-    assert "staging failed" in caplog.text
+    mocker.patch("fabric_cicd.publish.get_bulk_publish_fallback_reasons", return_value=["unsupported item types"])
+    publish_all_items(d.workspace)
+    assert not d.workspace.bulk_publish_enabled
+    assert not d.actions("/bulkImportDefinitions")
+    assert len(d.imports()) == 1
+    assert len(d.actions("/pause")) == len(d.actions("/resume")) == 1

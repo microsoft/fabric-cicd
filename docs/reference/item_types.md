@@ -93,6 +93,7 @@
 - **Initial deployment** requires waiting for the table to populate in the destination lakehouse if a lakehouse destination is present in the eventstream.
 - **Private endpoint sources:** Enable the
   [`enable_eventstream_source_pause`](../how_to/optional_feature.md#feature-flags) feature flag when deploying Eventstreams that contain private endpoint sources.
+  This feature supports **standard publishing only**. Disable `enable_bulk_publish` when deploying selected Eventstreams with source pause/resume enabled; incompatible bulk deployments fail before publishing.
   When enabled, it attempts to pause all running sources in each selected, existing Eventstream—not just private endpoint sources—before updating the definition.
   It attempts to resume sources whose pause was attempted, even if pausing or updating fails. Sources already paused or stopped are left unchanged.
   Excluded Eventstreams are not queried, paused, or resumed. New Eventstreams skip source management.

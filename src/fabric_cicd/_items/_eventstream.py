@@ -5,8 +5,6 @@
 
 import logging
 import time
-from collections.abc import Generator
-from contextlib import contextmanager
 from dataclasses import dataclass
 
 from fabric_cicd import FabricWorkspace, constants
@@ -116,20 +114,14 @@ class EventstreamPublisher(ItemPublisher):
 
     def publish_one(self, item_name: str, item: Item) -> None:
         """Publish an Eventstream, optionally pausing sources and attempting to resume them even on failure."""
-        if FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value in constants.FEATURE_FLAG:
-            with self.publish_context([item]):
-                super().publish_one(item_name, item)
-        else:
+        if FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value not in constants.FEATURE_FLAG:
             super().publish_one(item_name, item)
-
-    @contextmanager
-    def publish_context(self, items: list[Item]) -> Generator[None, None, None]:
-        """Pause running sources, publish once, and always attempt to resume paused sources."""
+            return
         attempted: list[_SourcePauseAttempt] = []
         pause_or_publish_failed = True
         try:
-            self.pause_sources(items, attempted)
-            yield
+            self.pause_sources([item], attempted)
+            super().publish_one(item_name, item)
             pause_or_publish_failed = False
         finally:
             try:
