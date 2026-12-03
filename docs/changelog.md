@@ -1,6 +1,6 @@
 # Changelog
 
-## [v1.5.0](https://pypi.org/project/fabric-cicd/1.5.0) - November 17, 2026
+## [v1.5.0](https://pypi.org/project/fabric-cicd/1.5.0) - December 2, 2026
 
 ### 🆕 New Items Support
 
