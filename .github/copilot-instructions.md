@@ -6,7 +6,7 @@ Always reference these instructions first and fallback to search or bash command
 
 ## Quick Command Reference
 
-**Prerequisites**: Requires Python 3.9+
+**Prerequisites**: Requires Python 3.11–3.14
 
 | Task         | Command                                                                                  | Timeout |
 | ------------ | ---------------------------------------------------------------------------------------- | ------- |

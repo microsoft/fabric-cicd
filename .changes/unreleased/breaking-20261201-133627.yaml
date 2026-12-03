@@ -1,0 +1,8 @@
+kind: breaking
+body: Remove Python 3.9 and 3.10 support; Python 3.11 is the new minimum
+time: 2026-12-01T13:36:27.824+00:00
+custom:
+    Author: shirasassoon
+    AuthorLink: https://github.com/shirasassoon
+    Issue: "1207"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1207

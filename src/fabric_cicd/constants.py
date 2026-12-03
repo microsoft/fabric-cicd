@@ -54,6 +54,7 @@ class ItemType(str, Enum):
     DATA_BUILD_TOOL_JOB = "DataBuildToolJob"
     DATA_PIPELINE = "DataPipeline"
     DATAFLOW = "Dataflow"
+    DEPLOYMENT_PLAN = "DeploymentPlan"
     ENVIRONMENT = "Environment"
     EVENTHOUSE = "Eventhouse"
     EVENTSTREAM = "Eventstream"
@@ -121,6 +122,7 @@ SERIAL_ITEM_PUBLISH_ORDER: dict[int, ItemType] = {
     33: ItemType.APP_BACKEND,
     34: ItemType.ORG_APP,
     35: ItemType.ORG_APP_AUDIENCE,
+    36: ItemType.DEPLOYMENT_PLAN,
 }
 
 
@@ -472,6 +474,7 @@ CONFIG_SECTIONS = {
     "publish": {
         "type": dict,
         "settings": [
+            "deployment_plan",
             "exclude_regex",
             "folder_exclude_regex",
             "folder_path_to_include",
