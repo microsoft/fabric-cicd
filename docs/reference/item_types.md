@@ -111,6 +111,14 @@
 - **Initial deployment** requires the target Lakehouse to contain the schema and Delta tables expected by the Graph Model. Creating an empty Lakehouse alongside the Graph Model is not sufficient, even if the Lakehouse item is created successfully. Populate the Lakehouse before deploying the dependent Graph Model.
 - **Unpublish** is disabled by default. Enable it with the `enable_graphmodel_unpublish` feature flag. Use cautiously: in-scope Graph Models missing from the repository, including automatically created child items, will be deleted.
 
+## Graph Query Set
+
+- Supports full-definition deployment and is published after Graph Models.
+- **Parameterization:**
+    - Graph Model logical IDs and default workspace IDs are automatically replaced with the corresponding IDs in the target workspace.
+    - References to items outside the target workspace or references using environment-specific item IDs require parameterization in `parameter.yml`.
+- **Unpublish** deletes the Graph Query Set before its Graph Model, if both are selected for deletion. No additional feature flag is required to delete Graph Query Sets.
+
 ## KQL Database
 
 - **Parameterization:**
