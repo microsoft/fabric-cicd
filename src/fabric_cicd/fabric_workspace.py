@@ -512,11 +512,13 @@ class FabricWorkspace:
                 msg = f"logicalId cannot be empty in the following files:\n  - {paths_list}"
             raise ParsingError(msg, logger)
 
-        # A workspace holds one item per type and name. Only item types in scope are checked.
+        # A workspace holds one item per type and name. Only items selected for publish are checked.
         duplicate_messages = [
             f"'{name}.{item_type}' found in {', '.join(sorted(paths))}"
             for (item_type, name), paths in item_paths.items()
-            if len(paths) > 1 and item_type in self.item_type_in_scope
+            if len(paths) > 1
+            and item_type in self.item_type_in_scope
+            and not self._is_excluded_by_item_filters(name, item_type)
         ]
         if duplicate_messages:
             if len(duplicate_messages) == 1:
@@ -525,6 +527,19 @@ class FabricWorkspace:
                 duplicates_list = "\n  - ".join(duplicate_messages)
                 msg = f"Duplicate items found:\n  - {duplicates_list}\nItem names must be unique per item type."
             raise ParsingError(msg, logger)
+
+    def _is_excluded_by_item_filters(self, item_name: str, item_type: str) -> bool:
+        """Check if items_to_include or publish_item_name_exclude_regex leaves the item out of the publish."""
+        if self.items_to_include is not None:
+            included_items = {item.lower() for item in self.items_to_include}
+            if f"{item_name}.{item_type}".lower() not in included_items:
+                return True
+
+        if self.publish_item_name_exclude_regex:
+            regex_pattern = check_regex(self.publish_item_name_exclude_regex)
+            return bool(regex_pattern.match(item_name))
+
+        return False
 
     def _refresh_deployed_items(self) -> None:
         """Refreshes the deployed_items dictionary by querying the Fabric workspace items API."""
