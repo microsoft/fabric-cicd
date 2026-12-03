@@ -13,7 +13,7 @@ from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError, PublishError
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
-from fabric_cicd.constants import PARALLEL_MAX_WORKERS, ItemType
+from fabric_cicd.constants import PARALLEL_MAX_WORKERS, FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
 logger = logging.getLogger(__name__)
@@ -337,6 +337,21 @@ class ItemPublisher(Publisher):
         )
         from fabric_cicd._items._deploymentplans import set_deployment_plan
         from fabric_cicd._items._variablelibrary import VariableLibraryPublisher
+
+        if (
+            FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value in constants.FEATURE_FLAG
+            and ItemType.EVENTSTREAM.value in fabric_workspace_obj.item_type_in_scope
+        ):
+            eventstream_publisher = ItemPublisher.create(ItemType.EVENTSTREAM, fabric_workspace_obj)
+            if any(
+                not fabric_workspace_obj._apply_publish_filters(item, name, ItemType.EVENTSTREAM.value)
+                for name, item in eventstream_publisher.get_items_to_publish().items()
+            ):
+                msg = (
+                    "The 'enable_eventstream_source_pause' feature flag supports standard publishing only. "
+                    "Disable 'enable_bulk_publish' to deploy the selected Eventstreams with source pause/resume."
+                )
+                raise InputError(msg, logger)
 
         publishers: list[ItemPublisher] = []
         items_with_context: list[tuple[str, Item, ItemPublisher]] = []

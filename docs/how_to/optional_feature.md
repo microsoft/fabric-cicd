@@ -23,10 +23,11 @@ append_feature_flag("<specific_flag>")
 | `enable_lakehouse_definition_publish`     | Opt in to full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions                                                  |              |
 | `enable_warehouse_definition_publish`     | Opt in to Warehouse SQL project deployment, including schema, shared queries, and pre/post-deployment scripts                                                     |
 | `continue_on_shortcut_failure`            | Allow deployment to continue even when shortcuts fail to publish                                                                                                  |              |
+| `enable_eventstream_source_pause`         | Pause an Eventstream's running sources before definition updates and resume them afterward (standard publishing only); required for private endpoint sources       |              |
 | `enable_purge_data`                       | Allow existing data to be purged from all Semantic Models in a deployment batch when their updated definitions require it; the models must be refreshed afterward |              |
 | `enable_strict_semantic_model_binding`    | If a `semantic_model_binding` connection cannot be bound, fail the deployment instead of only logging the failure                                                 |              |
-| `disable_workspace_folder_publish`        | Disable deploying workspace sub folders                                                                                                                           |              |
-| `enable_environment_variable_replacement` | Enable the use of pipeline variables for parameterization                                                                                                         |              |
+| `disable_workspace_folder_publish`        | Disable deploying workspace sub folders                                                                                                                            |              |
+| `enable_environment_variable_replacement` | Enable the use of pipeline variables for parameterization                                                                                                          |              |
 
 <span class="md-h3-nonanchor">Unpublish behavior</span>
 
