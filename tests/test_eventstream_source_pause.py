@@ -33,6 +33,7 @@ class Deployment:
         ws.items_to_include = None
         ws.item_type_in_scope = ["Eventstream", "Environment", "Notebook", "SemanticModel"]
         ws.bulk_publish_enabled = False
+        ws.deployment_plan = None
         ws.contains_param_item_vars = False
         ws.publish_item_name_exclude_regex = None
         ws.publish_folder_path_exclude_regex = None

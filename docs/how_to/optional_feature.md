@@ -18,10 +18,11 @@ append_feature_flag("<specific_flag>")
 
 | Flag Name                                 | Description                                                                                                                                                       | Experimental |
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
-| `enable_bulk_publish`                     | Deploy all items in a single API call instead of one at a time (uses the bulk import beta API)                                                                       | ☑️           |
-| `enable_shortcut_publish`                 | Deploy shortcuts with the Lakehouse                                                                                                                                |              |
-| `continue_on_shortcut_failure`            | Allow deployment to continue even when shortcuts fail to publish                                                                                                   |              |
-| `enable_warehouse_definition_publish`     | Opt in to Warehouse SQL project deployment, including schema, shared queries, and pre/post-deployment scripts                                                      |              |
+| `enable_bulk_publish`                     | Deploy all items in a single API call instead of one at a time (uses the bulk import beta API)                                                                    | ☑️           |
+| `enable_shortcut_publish`                 | Deploy shortcuts with the Lakehouse                                                                                                                               |              |
+| `enable_lakehouse_definition_publish`     | Opt in to full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions                                                  |              |
+| `enable_warehouse_definition_publish`     | Opt in to Warehouse SQL project deployment, including schema, shared queries, and pre/post-deployment scripts                                                     |
+| `continue_on_shortcut_failure`            | Allow deployment to continue even when shortcuts fail to publish                                                                                                  |              |
 | `enable_eventstream_source_pause`         | Pause an Eventstream's running sources before definition updates and resume them afterward (standard publishing only); required for private endpoint sources       |              |
 | `enable_purge_data`                       | Allow existing data to be purged from all Semantic Models in a deployment batch when their updated definitions require it; the models must be refreshed afterward |              |
 | `enable_strict_semantic_model_binding`    | If a `semantic_model_binding` connection cannot be bound, fail the deployment instead of only logging the failure                                                 |              |
@@ -103,6 +104,40 @@ This writes all API calls to the terminal. To additionally capture logs and full
 
 For comprehensive debugging information, including how to use the error log file and debug scripts, see the [Troubleshooting Guide](troubleshooting.md).
 
+## Custom HTTP Headers
+
+Some environments require additional HTTP headers on Fabric API requests, for example a routing or correlation header. Set the `EXTRA_HEADERS` constant to a dictionary of header names and values, and fabric-cicd adds them to every Fabric API request it sends.
+
+```python
+from fabric_cicd import FabricWorkspace, constants, publish_all_items
+
+constants.EXTRA_HEADERS = {"x-correlation-id": "release-2026-01"}
+
+target_workspace = FabricWorkspace(
+    workspace_id="your-workspace-id",
+    repository_directory="/path/to/repo",
+    item_type_in_scope=["Notebook", "DataPipeline"],
+)
+publish_all_items(target_workspace)
+```
+
+When deploying with a configuration file, set the headers per environment in the `constants` section. See [Constants Setting](config_deployment.md#constants-setting).
+
+```yaml
+constants:
+    EXTRA_HEADERS:
+        dev:
+            x-correlation-id: "dev-release"
+        prod:
+            x-correlation-id: "prod-release"
+```
+
+**Notes:**
+
+- Header names must be valid HTTP header names and unique regardless of case, and values must be strings without control characters that do not start with whitespace.
+- There are reserved headers managed by fabric-cicd which cannot be set and will raise an error.
+- Header values are redacted from HTTP trace output, and only header names are logged when set through a configuration file.
+
 ## Bulk Publish
 
 !!! warning "Experimental"
@@ -173,7 +208,23 @@ When authenticating with a service principal or managed identity, all item types
 
 ### Dynamic Replacement Variable Support
 
-Dynamic replacement variables (`$workspace` and `$items`) are supported in bulk publish. Because these variables are resolved at runtime, bulk publish orders items into dependency **batches**: when an `$items.*` variable references another item in the same workspace, the referenced item is published in an earlier batch so its resolved value is available to its dependents. Each batch is published in its own bulk call, and deployed items are refreshed between batches so later batches resolve against real item IDs.
+Dynamic replacement variables (`$workspace` and `$items`) are supported in bulk publish. Because these variables are resolved at runtime, bulk publish orders items into dependency **batches**: when an `$items.*` variable references another item in the same workspace, the referenced item is published in an earlier batch so its resolved value is available to its dependents. Each batch is published in its own bulk API call, and deployed items are refreshed between batches so later batches resolve against real item IDs.
+
+**Note:** Batches are managed automatically and cannot be configured directly. If a `$items.*` replacement value refers to another item being deployed to the same workspace, that item is published in an earlier batch only if it does not already exist in the target workspace. If all referenced items already exist, everything is published in a single batch.
+
+#### Deployment Plan Option
+
+To execute a deployment plan during publishing, specify the exact display name of a deployment plan item in the repository using either:
+
+- The `publish.deployment_plan` field in `config.yml`, as a non-empty string or an environment-specific mapping.
+- The optional `deployment_plan` argument to `publish_all_items()`, as a non-empty string.
+
+!!! note
+
+    - **Publishing requirements:** Executing a deployment plan requires bulk publish mode and a single bulk publish batch. If bulk publishing is disabled, falls back to standard publishing, or requires multiple [dependency batches](#dynamic-replacement-variable-support), the deployment stops before publishing items.
+    - **Plan selection:** Multiple deployment plan items can be published, but only one can be selected to run. The selected plan must exist in the repository directory, even if it already exists in the target workspace; target-only plans are not supported.
+    - **Variable Libraries:** When executing a deployment plan, all Variable Libraries included by scope and publish filters are published first and their value sets activated, even if they do not appear in the plan groups. This ensures plan jobs can consume the target value sets. Explicit `ActiveValueSetName` plan selections take precedence; other libraries use the target environment or default value set. These libraries remain in the final bulk batch that executes the plan.
+    - **Potential limitation:** Deployment plan execution may be incompatible with items that require post-deployment actions, such as Environment publishing or Semantic Model connection binding. Dependent items in the same deployment batch may fail when executed by the plan—for example, a Notebook attached to an Environment whose required libraries have not yet been published. These scenarios may require a manual workaround.
 
 ### Automatic Fallback to Standard Publish
 

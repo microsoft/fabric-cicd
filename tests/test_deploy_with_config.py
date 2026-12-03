@@ -3,6 +3,7 @@
 
 """Tests for the config-based deployment functionality."""
 
+import logging
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -114,6 +115,69 @@ class TestConfigFileLoading:
 
         with pytest.raises(ConfigValidationError, match="must contain a 'core' section"):
             load_config_file(str(config_file), "N/A")
+
+
+class TestDeploymentPlanConfig:
+    """Validate, extract, and forward the optional publish deployment plan."""
+
+    def _write_config(self, tmp_path, value, section="publish"):
+        config = {
+            "core": {
+                "workspace_id": "77777777-7777-7777-7777-777777777777",
+                "repository_directory": str(tmp_path),
+            },
+            section: {"deployment_plan": value},
+            "unpublish": {"skip": True},
+        }
+        if section == "unpublish":
+            config["unpublish"]["deployment_plan"] = value
+        path = tmp_path / "config.yml"
+        path.write_text(yaml.safe_dump(config), encoding="utf-8")
+        return str(path)
+
+    @pytest.mark.parametrize("value", ["Plan", {"dev": "Plan", "prod": "Production Plan"}])
+    def test_valid_plan_name_extracted(self, tmp_path, value):
+        config = load_config_file(self._write_config(tmp_path, value), "dev")
+
+        assert extract_publish_settings(config, "dev")["deployment_plan"] == "Plan"
+
+    @pytest.mark.parametrize("value", ["", " ", 123, False, None, [], {}, {"dev": ""}, {"dev": 5}])
+    def test_rejects_invalid_values(self, tmp_path, value):
+        with pytest.raises(ConfigValidationError, match="deployment_plan"):
+            load_config_file(self._write_config(tmp_path, value), "dev")
+
+    def test_rejects_unpublish_setting(self, tmp_path):
+        with pytest.raises(
+            ConfigValidationError, match="'deployment_plan' field is not supported in 'unpublish' section"
+        ):
+            load_config_file(self._write_config(tmp_path, "Plan", section="unpublish"), "dev")
+
+    def test_missing_environment_omits_selection(self, tmp_path):
+        config = load_config_file(self._write_config(tmp_path, {"prod": "Plan"}), "dev")
+
+        assert "deployment_plan" not in extract_publish_settings(config, "dev")
+
+    def test_config_override_selects_plan(self, tmp_path):
+        config = load_config_file(
+            self._write_config(tmp_path, "Plan"),
+            "dev",
+            {"publish": {"deployment_plan": "Override Plan"}},
+        )
+
+        assert extract_publish_settings(config, "dev")["deployment_plan"] == "Override Plan"
+
+    def test_forwards_plan_to_publish(self, tmp_path):
+        with (
+            patch("fabric_cicd.publish.FabricWorkspace"),
+            patch("fabric_cicd.publish.publish_all_items") as mock_publish,
+        ):
+            deploy_with_config(
+                self._write_config(tmp_path, "Plan"),
+                token_credential=MagicMock(),
+                environment="dev",
+            )
+
+        assert mock_publish.call_args.kwargs["deployment_plan"] == "Plan"
 
 
 class TestWorkspaceSettingsExtraction:
@@ -420,6 +484,18 @@ class TestConfigOverrides:
 
         assert original_url == constants.DEFAULT_API_ROOT_URL
 
+    def test_extra_headers_override_logs_names_only(self, caplog):
+        """Test EXTRA_HEADERS override is applied per environment and logs header names without values."""
+        original_headers = constants.EXTRA_HEADERS
+        config = {"constants": {"EXTRA_HEADERS": {"dev": {"x-correlation-id": "secret-value"}}}}
+
+        with config_overrides_scope(config, "dev"):
+            assert constants.EXTRA_HEADERS == {"x-correlation-id": "secret-value"}
+
+        assert "x-correlation-id" in caplog.text
+        assert "secret-value" not in caplog.text
+        assert constants.EXTRA_HEADERS is original_headers
+
     def test_user_constants_preserved_across_scope(self):
         """Test that constants set by user before scope are preserved after scope exits."""
         original_url = constants.DEFAULT_API_ROOT_URL
@@ -609,6 +685,53 @@ class TestConfigOverridesIntegration:
         # Verify feature flag was restored after scope exit
         assert "enable_response_collection" not in constants.FEATURE_FLAG
 
+    @patch("fabric_cicd.publish.FabricWorkspace")
+    @patch("fabric_cicd.publish.publish_all_items")
+    @patch("fabric_cicd.publish.unpublish_all_orphan_items")
+    def test_extra_headers_config_override_does_not_log_values(
+        self, mock_unpublish, mock_publish, mock_workspace, tmp_path, caplog
+    ):
+        """Test EXTRA_HEADERS passed through config_override are applied but their values never appear in logs."""
+        _ = mock_unpublish
+        caplog.set_level(logging.DEBUG)
+
+        test_repo_dir = tmp_path / "test" / "path"
+        test_repo_dir.mkdir(parents=True)
+
+        config_data = {
+            "core": {
+                "workspace_id": {"dev": "77777777-7777-7777-7777-777777777777"},
+                "repository_directory": "test/path",
+            },
+        }
+        config_file = tmp_path / "config.yml"
+        with Path.open(config_file, "w") as f:
+            yaml.dump(config_data, f)
+
+        mock_workspace_instance = MagicMock()
+        mock_workspace_instance.responses = None
+        mock_workspace_instance.unpublish_responses = None
+        mock_workspace.return_value = mock_workspace_instance
+
+        headers_during_publish = {}
+        mock_publish.side_effect = lambda *_args, **_kwargs: headers_during_publish.update(constants.EXTRA_HEADERS)
+
+        original_headers = constants.EXTRA_HEADERS
+        config_override = {"constants": {"EXTRA_HEADERS": {"dev": {"x-api-key": "secret-value"}}}}
+
+        deploy_with_config(
+            config_file_path=str(config_file),
+            token_credential=MagicMock(),
+            environment="dev",
+            config_override=config_override,
+        )
+
+        assert headers_during_publish == {"x-api-key": "secret-value"}
+        assert config_override == {"constants": {"EXTRA_HEADERS": {"dev": {"x-api-key": "secret-value"}}}}
+        assert "x-api-key" in caplog.text
+        assert "secret-value" not in caplog.text
+        assert constants.EXTRA_HEADERS is original_headers
+
 
 class TestDeployWithConfig:
     """Test the main deploy_with_config function."""
@@ -669,6 +792,7 @@ class TestDeployWithConfig:
             folder_path_to_include=None,
             items_to_include=None,
             shortcut_exclude_regex=None,
+            deployment_plan=None,
         )
         mock_unpublish.assert_called_once_with(
             mock_workspace_instance,
@@ -950,6 +1074,7 @@ class TestDeployWithConfig:
             folder_path_to_include=None,
             items_to_include=None,
             shortcut_exclude_regex="^temp_.*",
+            deployment_plan=None,
         )
         # Verify unpublish was also called (but without shortcut_exclude_regex since it's publish-only)
         mock_unpublish.assert_called_once()

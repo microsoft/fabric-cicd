@@ -5,7 +5,7 @@ messages:
 
           ## About the fabric-cicd Library
 
-          - Python 3.9-3.13, pip-installable (`pip install fabric-cicd`).
+          - Python 3.11-3.14, pip-installable (`pip install fabric-cicd`).
           - Programmatic API — not a CLI. Users write Python scripts that call library functions.
           - Core workflow: initialize `FabricWorkspace` → call `publish_all_items()` / `unpublish_all_orphan_items()`, or use `deploy_with_config()` for YAML-based deployment.
           - Key design principles: full deployment every time (no commit diffs by default), dependency-ordered publishing, explicit authentication via `TokenCredential`, parameterization for environment-specific values, feature flags for experimental/destructive operations.

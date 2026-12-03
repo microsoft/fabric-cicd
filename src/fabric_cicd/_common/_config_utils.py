@@ -113,6 +113,7 @@ def extract_publish_settings(config: dict, environment: str) -> dict:
 
         # Optional settings - validation logs debug if value not found for target environment
         settings_to_update = [
+            "deployment_plan",
             "exclude_regex",
             "folder_exclude_regex",
             "folder_path_to_include",
@@ -183,7 +184,11 @@ def config_overrides_scope(config: dict, environment: str) -> Generator[None, No
                 if value is not None and hasattr(constants, key):
                     overridden_keys[key] = getattr(constants, key)
                     setattr(constants, key, value)
-                    logger.warning(f"Override constant {key} = {value}")
+                    if key == "EXTRA_HEADERS":
+                        # Log header names only, values may be sensitive
+                        logger.warning(f"Override constant {key} with headers: {', '.join(value)}")
+                    else:
+                        logger.warning(f"Override constant {key} = {value}")
         yield
 
     finally:

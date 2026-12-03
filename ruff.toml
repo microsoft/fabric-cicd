@@ -30,6 +30,12 @@ ignore = [
     "D415",   # First line should end with a period, question mark, or exclamation point
     "ANN003", # Missing type annotation for kwargs
     "RUF100", # Unused noqa directive (version-dependent on ruff and not deterministic)
+    # Avoid repo-wide modernization surfaced by newer Ruff pyupgrade rules.
+    "UP007",
+    "UP017",
+    "UP035",
+    "UP042",
+    "UP045",
 ]
 
 pydocstyle.convention = "google"

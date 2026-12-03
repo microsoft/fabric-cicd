@@ -582,6 +582,32 @@ class TestConfigValidator:
         assert len(self.validator.errors) == 1
         assert "Unknown constant 'HOST_APP_ALLOWLIST_REGEX'" in self.validator.errors[0]
 
+    def test_validate_constants_extra_headers_per_environment(self):
+        """Test EXTRA_HEADERS accepts a per-environment mapping of headers."""
+        constants_dict = {"EXTRA_HEADERS": {"dev": {"x-correlation-id": "dev-id"}, "prod": {}}}
+
+        self.validator._validate_constants_section(constants_dict)
+
+        assert self.validator.errors == []
+
+    def test_validate_constants_extra_headers_flat_mapping_rejected(self):
+        """Test a flat EXTRA_HEADERS mapping is rejected since constant mappings are keyed by environment."""
+        constants_dict = {"EXTRA_HEADERS": {"x-correlation-id": "abc-123"}}
+
+        self.validator._validate_constants_section(constants_dict)
+
+        assert len(self.validator.errors) == 1
+        assert "'constants.EXTRA_HEADERS.x-correlation-id' must be a mapping" in self.validator.errors[0]
+
+    def test_validate_constants_extra_headers_reserved_header_rejected(self):
+        """Test EXTRA_HEADERS rejects reserved headers."""
+        constants_dict = {"EXTRA_HEADERS": {"dev": {"Authorization": "Bearer other"}}}
+
+        self.validator._validate_constants_section(constants_dict)
+
+        assert len(self.validator.errors) == 1
+        assert "reserved header 'Authorization'" in self.validator.errors[0]
+
     def test_validate_constants_dict_valid_various_types(self):
         """Test _validate_constants_section with valid constants of various types."""
         constants_dict = {
@@ -1558,7 +1584,7 @@ class TestConfigValidatorUtilityFunctions:
         fields = _get_config_fields(config)
 
         # Should return all fields from all sections
-        assert len(fields) == 16  # Updated count with folder_exclude_regex and shortcut_exclude_regex
+        assert len(fields) == 17
 
         # Check some specific fields
         field_names = [field[1] for field in fields]
@@ -1567,6 +1593,7 @@ class TestConfigValidatorUtilityFunctions:
         assert "parameter" in field_names
         assert "folder_exclude_regex" in field_names
         assert "shortcut_exclude_regex" in field_names
+        assert "deployment_plan" in field_names
         assert "features" in field_names
         assert "constants" in field_names
 

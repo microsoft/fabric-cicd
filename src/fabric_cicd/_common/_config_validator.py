@@ -12,7 +12,7 @@ import yaml
 
 from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError
-from fabric_cicd._common._validate_env_vars import _URL_CONSTANTS, validate_api_url
+from fabric_cicd._common._validate_env_vars import _URL_CONSTANTS, validate_api_url, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -214,7 +214,11 @@ class ConfigValidator:
         if section == "constants":
             action = "added" if "constants" not in self.config else "updated"
             self.config["constants"] = value
-            logger.warning(constants.CONFIG_VALIDATION_MSGS["log"]["override_section"].format(action, section, value))
+            logger.warning(
+                constants.CONFIG_VALIDATION_MSGS["log"]["override_section"].format(
+                    action, section, _redact_constants_for_log(value)
+                )
+            )
             return
 
         # Add section if it doesn't already exist (publish, unpublish only)
@@ -862,6 +866,24 @@ class ConfigValidator:
                     )
                 )
 
+        if "deployment_plan" in section:
+            if section_name != "publish":
+                self.errors.append(
+                    constants.CONFIG_VALIDATION_MSGS["operation"]["unsupported_field"].format(
+                        "deployment_plan", section_name
+                    )
+                )
+            plan = section["deployment_plan"]
+            context = f"{section_name}.deployment_plan"
+            if isinstance(plan, dict):
+                self._validate_environment_mapping(plan, context, str)
+            elif not isinstance(plan, str):
+                self.errors.append(
+                    constants.CONFIG_VALIDATION_MSGS["field"]["string_or_dict"].format(context, type(plan).__name__)
+                )
+            elif not plan.strip():
+                self.errors.append(constants.CONFIG_VALIDATION_MSGS["operation"]["empty_string"].format(context))
+
         # Validate skip if present
         if "skip" in section:
             skip_value = section["skip"]
@@ -1039,6 +1061,13 @@ class ConfigValidator:
 
     def _validate_single_constant(self, key: str, value: any, context: str) -> None:
         """Validate a single constant value."""
+        if key == "EXTRA_HEADERS":
+            try:
+                validate_extra_headers(value, context)
+            except InputError as e:
+                self.errors.append(str(e))
+            return
+
         if key in _URL_CONSTANTS:
             if not isinstance(value, str):
                 self.errors.append(f"'{context}' must be a string URL, got {type(value).__name__}")
@@ -1047,6 +1076,20 @@ class ConfigValidator:
                 validate_api_url(value, context)
             except InputError as e:
                 self.errors.append(str(e))
+
+
+def _redact_header_values(value: object) -> object:
+    """Return a copy of an EXTRA_HEADERS value with every header value redacted, keeping environment and header names."""
+    if isinstance(value, dict):
+        return {k: _redact_header_values(v) for k, v in value.items()}
+    return "<redacted>"
+
+
+def _redact_constants_for_log(value: Union[dict, list]) -> Union[dict, list]:
+    """Return a copy of a constants section that is safe to log, without modifying the original."""
+    if not isinstance(value, dict) or "EXTRA_HEADERS" not in value:
+        return value
+    return {k: (_redact_header_values(v) if k == "EXTRA_HEADERS" else v) for k, v in value.items()}
 
 
 def _get_config_fields(config: dict) -> list[tuple[dict, str, str, bool, bool]]:
@@ -1070,6 +1113,7 @@ def _get_config_fields(config: dict) -> list[tuple[dict, str, str, bool, bool]]:
         (config.get("publish", {}), "folder_exclude_regex", "publish.folder_exclude_regex", False, False),
         (config.get("publish", {}), "folder_path_to_include", "publish.folder_path_to_include", False, False),
         (config.get("publish", {}), "shortcut_exclude_regex", "publish.shortcut_exclude_regex", False, False),
+        (config.get("publish", {}), "deployment_plan", "publish.deployment_plan", False, False),
         (config.get("publish", {}), "items_to_include", "publish.items_to_include", False, False),
         (config.get("publish", {}), "skip", "publish.skip", False, False),
         # Unpublish section fields - optional (debug if missing)
