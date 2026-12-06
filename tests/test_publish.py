@@ -10,6 +10,7 @@ import logging
 import tempfile
 import zipfile
 from pathlib import Path
+from threading import Event, Lock
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, patch
@@ -1185,6 +1186,80 @@ def test_publish_org_app_with_nested_audience(mock_endpoint, temp_workspace_dir)
             part for part in bodies[1]["definition"]["parts"] if part["path"] == "definition.json"
         )
         assert json.loads(base64.b64decode(audience_definition["payload"]))["parentAppId"] == "mock-item-id"
+
+
+@pytest.mark.parametrize("existing_audience_count", [0, 4])
+def test_publish_sibling_org_app_audiences_without_overlapping_writes(
+    mock_endpoint, temp_workspace_dir, existing_audience_count
+):
+    """Sibling creates and updates must wait for the previous parent write to complete."""
+    app_logical_id = "11111111-1111-1111-1111-111111111111"
+    app_dir = create_test_item(temp_workspace_dir, None, "TestApp", "OrgApp", app_logical_id)
+    (app_dir / "definition.json").write_text(json.dumps({"elements": []}), encoding="utf-8")
+    audience_names = [f"Audience {index:02}" for index in range(8)]
+    for index, name in enumerate(audience_names):
+        audience_dir = create_test_item(
+            app_dir, ".children", name, "OrgAppAudience", f"22222222-2222-2222-2222-{index:012}"
+        )
+        (audience_dir / "definition.json").write_text(
+            json.dumps({"parentAppId": app_logical_id, "elementReferences": []}), encoding="utf-8"
+        )
+
+    parent_write_lock = Lock()
+    overlapping_write = Event()
+    completed_writes = []
+    deployed_items = {
+        "OrgAppAudience": {
+            name: Item("OrgAppAudience", name, "", f"existing-audience-{index}")
+            for index, name in enumerate(audience_names[:existing_audience_count])
+        }
+    }
+    default_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke(method, url, **kwargs):
+        body = kwargs.get("body", {})
+        is_create = method == "POST" and body.get("type") == "OrgAppAudience"
+        is_update = method == "POST" and "/updateDefinition" in url
+        if not (is_create or is_update):
+            return default_invoke(method, url, **kwargs)
+
+        definition = next(part for part in body["definition"]["parts"] if part["path"] == "definition.json")
+        assert json.loads(base64.b64decode(definition["payload"]))["parentAppId"] == "mock-item-id"
+        if not parent_write_lock.acquire(blocking=False):
+            overlapping_write.set()
+            msg = "FailedToUpdateParentChildRelationship: UpdateConcurrencyConflictException"
+            raise RuntimeError(msg)
+        try:
+            if not completed_writes:
+                # Hold the first operation open so parallel sibling writes hit the conflict.
+                overlapping_write.wait(timeout=1)
+            completed_writes.append("create" if is_create else "update")
+            return {"body": {"id": f"audience-{len(completed_writes)}"}}
+        finally:
+            parent_write_lock.release()
+
+    mock_endpoint.invoke.side_effect = invoke
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", deployed_items)
+        ),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["OrgApp", "OrgAppAudience"],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.publish_all_items(workspace)
+
+    assert not overlapping_write.is_set()
+    assert completed_writes.count("create") == len(audience_names) - existing_audience_count
+    assert completed_writes.count("update") == existing_audience_count
+    assert all(item.guid for item in workspace.repository_items["OrgAppAudience"].values())
 
 
 def test_publish_org_app_before_audience(mock_endpoint, temp_workspace_dir):
