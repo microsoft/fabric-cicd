@@ -113,11 +113,9 @@
 
 ## Graph Query Set
 
-- Supports full-definition deployment and is published after Graph Models.
 - **Parameterization:**
-    - Graph Model logical IDs and default workspace IDs are automatically replaced with the corresponding IDs in the target workspace.
-    - References to items outside the target workspace or references using environment-specific item IDs require parameterization in `parameter.yml`.
-- **Unpublish** deletes the Graph Query Set before its Graph Model, if both are selected for deletion. No additional feature flag is required to delete Graph Query Sets.
+    - References to Graph Models in the same workspace are automatically updated to point to the corresponding models in the target workspace.
+    - References to items outside the target workspace or those using environment-specific item IDs must be parameterized in `parameter.yml`.
 
 ## KQL Database
 
