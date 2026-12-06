@@ -1,0 +1,8 @@
+kind: new-items
+body: Add support for App Backend items
+time: 2026-12-01T19:41:10.870155+02:00
+custom:
+    Author: moryachok
+    AuthorLink: https://github.com/moryachok
+    Issue: "1122"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1122
