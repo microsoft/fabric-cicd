@@ -130,8 +130,9 @@
 ## Graph Query Set
 
 - **Parameterization:**
-    - References to Graph Models in the same workspace are automatically updated to point to the corresponding models in the target workspace.
+    - References using Graph Model logical IDs are automatically updated to point to the corresponding models in the target workspace.
     - References to items outside the target workspace or those using environment-specific item IDs must be parameterized in `parameter.yml`.
+    - If `exportedDefinition.json` contains physical item and workspace IDs in the embedded `modelReference`, parameterize both using `$items.GraphModel.<model_name>.$id` and `$workspace.$id` for a Graph Model in the target workspace.
 
 ## KQL Database
 
