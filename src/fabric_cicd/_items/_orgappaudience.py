@@ -8,7 +8,8 @@ from fabric_cicd.constants import ItemType
 
 
 class OrgAppAudiencePublisher(ItemPublisher):
-    """Publish audiences sequentially to avoid conflicting updates to their parent app."""
+    """Publisher for Org App Audience items."""
 
     item_type = ItemType.ORG_APP_AUDIENCE.value
+    # Sequentially publish to avoid conflicting updates to their parent app
     parallel_config = ParallelConfig(enabled=False)
