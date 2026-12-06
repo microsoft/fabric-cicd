@@ -12,6 +12,10 @@ jobs:
     unit_test:
         name: Unit Test (Python ${{ matrix.python-version }}, ${{ matrix.os }})
         runs-on: ${{ matrix.os }}
+        env:
+            # Override .python-version and pyproject's python-preference so uv uses the matrix interpreter
+            UV_PYTHON: ${{ matrix.python-version }}
+            UV_PYTHON_PREFERENCE: only-system
         strategy:
             fail-fast: false
             matrix:
@@ -29,14 +33,17 @@ jobs:
               with:
                   python-version: ${{ matrix.python-version }}
 
+            - name: Upgrade pip
+              run: python -m pip install --upgrade pip
+
+            - name: Install uv
+              run: pip install uv
+
+            - name: Install locked dependencies
+              run: uv sync --dev --locked
+
+            - name: Verify Python version
+              run: uv run --locked python -c "import sys; expected = '${{ matrix.python-version }}'; actual = f'{sys.version_info.major}.{sys.version_info.minor}'; assert actual == expected, f'Expected Python {expected}, got {actual}'"
+
             - name: Run unit tests
-              env:
-                  # Override .python-version and pyproject's python-preference so uv uses the matrix interpreter
-                  UV_PYTHON: ${{ matrix.python-version }}
-                  UV_PYTHON_PREFERENCE: only-system
-              run: |
-                  python -m pip install --upgrade pip
-                  pip install uv
-                  uv sync --dev --locked
-                  uv run python -c "import sys; expected = '${{ matrix.python-version }}'; actual = f'{sys.version_info.major}.{sys.version_info.minor}'; assert actual == expected, f'Expected Python {expected}, got {actual}'"
-                  uv run pytest -v || exit 1  # Fail the job if any tests fail
+              run: uv run --locked pytest -v
