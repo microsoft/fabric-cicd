@@ -27,6 +27,7 @@ TARGET = "PROD"
 OPTIONAL_FIELDS = [
     ("core", "item_types_in_scope", ["Notebook"]),
     ("core", "parameter", "parameter.yml"),
+    ("publish", "deployment_plan", "plan_dev"),
     ("publish", "exclude_regex", "^DEBUG.*"),
     ("publish", "folder_exclude_regex", "^/legacy"),
     ("publish", "folder_path_to_include", ["/reports"]),
@@ -159,7 +160,7 @@ class TestWithStrictFlag:
 
         assert error.value.validation_errors == [
             "'core.item_types_in_scope' is not set for environment 'PROD'. Available environments: ['DEV']. "
-            "Without strict mapping, fabric-cicd ignores the setting for that environment. "
+            "Without strict mapping, the setting for that environment is ignored. "
             "Add 'PROD' to the mapping, or set it to null to keep the default."
         ]
 
@@ -252,6 +253,23 @@ class TestStrictFlagFromConfigFile:
 
         assert error.value.validation_errors == [_strict_error("core.item_types_in_scope")]
 
+    def test_features_override_without_the_flag_disables_the_check(self, tmp_path):
+        """Test a config_override that sets features replaces the section, so the flag from the file no longer applies."""
+        config = _config_with(None, "features", [STRICT_FLAG])
+        config = _config_with("core", "item_types_in_scope", {"DEV": ["Notebook"]}, base=config)
+
+        _validate(tmp_path, config, config_override={"features": ["enable_shortcut_publish"]})
+
+    @pytest.mark.usefixtures("strict_flag")
+    def test_append_feature_flag_survives_features_override(self, tmp_path):
+        """Test a flag set with append_feature_flag() stays active when a config_override replaces features."""
+        config = _config_with("core", "item_types_in_scope", {"DEV": ["Notebook"]})
+
+        with pytest.raises(ConfigValidationError) as error:
+            _validate(tmp_path, config, config_override={"features": ["enable_shortcut_publish"]})
+
+        assert error.value.validation_errors == [_strict_error("core.item_types_in_scope")]
+
     def test_validation_does_not_enable_the_flag(self, tmp_path):
         """Test validation reads the flag from the features section without adding it to FEATURE_FLAG."""
         _validate(tmp_path, _config_with(None, "features", [STRICT_FLAG]))
@@ -291,6 +309,23 @@ class TestNullInMapping:
             request.getfixturevalue("strict_flag")
 
         _validate(tmp_path, _config_with(section, field, {"DEV": value, TARGET: None}))
+
+    @pytest.mark.parametrize("strict", [False, True], ids=["default", "strict"])
+    @pytest.mark.parametrize(
+        ("section", "field"),
+        [*((s, f) for s, f, _ in OPTIONAL_FIELDS), (None, "constants")],
+        ids=[*FIELD_IDS, "constants"],
+    )
+    def test_flat_null_is_rejected(self, tmp_path, request, section, field, strict):
+        """Test null as the whole value of an optional field fails validation, with and without the flag."""
+        if strict:
+            request.getfixturevalue("strict_flag")
+
+        with pytest.raises(ConfigValidationError) as error:
+            _validate(tmp_path, _config_with(section, field, None))
+
+        assert len(error.value.validation_errors) == 1
+        assert "NoneType" in error.value.validation_errors[0]
 
     @pytest.mark.usefixtures("strict_flag")
     def test_null_constant_is_accepted_and_not_applied(self, tmp_path):
@@ -348,6 +383,14 @@ class TestNullInMapping:
         assert call_kwargs["folder_path_exclude_regex"] is None
         assert call_kwargs["folder_path_to_include"] == ["/reports"]
 
+    def test_null_deployment_plan_reaches_publish_as_unset(self, tmp_path):
+        """Test a null deployment plan reaches publish_all_items as None, so no plan runs."""
+        config = _config_with("publish", "deployment_plan", {"DEV": "plan_dev", TARGET: None})
+
+        _, mock_publish, _ = _deploy(_write_config(tmp_path, config))
+
+        assert mock_publish.call_args[1]["deployment_plan"] is None
+
     def test_null_features_apply_no_flags(self):
         """Test null in the features mapping applies no feature flags."""
         config = {"features": {"DEV": ["enable_shortcut_publish"], TARGET: None}}
@@ -381,6 +424,16 @@ class TestNullInMapping:
         call_kwargs = mock_workspace.call_args[1]
         assert call_kwargs["parameter_file_path"] is None
         assert call_kwargs["skip_parameterization"] is True
+
+    def test_null_parameter_logs_debug_skip(self, tmp_path, caplog):
+        """Test a null parameter logs the debug line of path resolution, the one log line that null produces."""
+        caplog.set_level(logging.DEBUG, logger="fabric_cicd")
+
+        _validate(tmp_path, _config_with("core", "parameter", {"DEV": "workspace/parameter.yml", TARGET: None}))
+
+        assert any(
+            r.levelno == logging.DEBUG and "not in mapping or set to null" in r.getMessage() for r in caplog.records
+        )
 
     def test_null_parameter_with_empty_environment(self, tmp_path):
         """Test a null parameter is skipped in path resolution, also when the environment is an empty string."""

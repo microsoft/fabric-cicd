@@ -677,6 +677,52 @@ spark_pool:
 
 ## Examples by Item Type
 
+### Mirrored Azure Databricks Catalog
+
+Connections and catalog settings in `definition.json` can differ between environments. Use `key_value_replace` to replace the Databricks workspace connection ID, the ADLS Gen2 storage connection ID (when present), catalog name, or mirroring settings.
+
+<span class="md-h4-nonanchor">parameter.yml file</span>
+
+```yaml
+key_value_replace:
+    - find_key: $.databricksWorkspaceConnectionId
+      replace_value:
+          TEST: "22222222-2222-2222-2222-222222222222"
+      item_type: MirroredAzureDatabricksCatalog
+      item_name: mir_databricks
+    - find_key: $.storageConnectionId
+      replace_value:
+          TEST: "33333333-3333-3333-3333-333333333333"
+      item_type: MirroredAzureDatabricksCatalog
+      item_name: mir_databricks
+    - find_key: $.catalogName
+      replace_value:
+          TEST: unity_catalog_test
+      item_type: MirroredAzureDatabricksCatalog
+      item_name: mir_databricks
+```
+
+<span class="md-h4-nonanchor">definition.json file</span>
+
+```json
+{
+    "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/mirroredAzureDatabricksCatalog/definition/mirroredAzureDatabricksCatalogDefinition/1.0.0/schema.json",
+    "autoSync": "Enabled",
+    "catalogName": "unity_catalog_dev",
+    "databricksWorkspaceConnectionId": "11111111-1111-1111-1111-111111111111",
+    "storageConnectionId": "44444444-4444-4444-4444-444444444444",
+    "mirroringMode": "Partial",
+    "mirrorConfiguration": {
+        "schemas": [
+            {
+                "mirroringMode": "Full",
+                "name": "sales"
+            }
+        ]
+    }
+}
+```
+
 ### Notebooks
 
 #### `find_replace` Parameterization Case

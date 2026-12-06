@@ -116,6 +116,7 @@ def extract_publish_settings(config: dict, environment: str) -> dict:
         # Optional settings - a missing target environment or null resolves to None here
         # (for a missing environment, validation logs debug, or fails with enable_strict_environment_mapping)
         settings_to_update = [
+            "deployment_plan",
             "exclude_regex",
             "folder_exclude_regex",
             "folder_path_to_include",

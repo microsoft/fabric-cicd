@@ -53,6 +53,7 @@ class ItemType(str, Enum):
     DATA_BUILD_TOOL_JOB = "DataBuildToolJob"
     DATA_PIPELINE = "DataPipeline"
     DATAFLOW = "Dataflow"
+    DEPLOYMENT_PLAN = "DeploymentPlan"
     ENVIRONMENT = "Environment"
     EVENTHOUSE = "Eventhouse"
     EVENTSTREAM = "Eventstream"
@@ -63,6 +64,7 @@ class ItemType(str, Enum):
     KQL_QUERYSET = "KQLQueryset"
     LAKEHOUSE = "Lakehouse"
     MAP = "Map"
+    MIRRORED_AZURE_DATABRICKS_CATALOG = "MirroredAzureDatabricksCatalog"
     MIRRORED_DATABASE = "MirroredDatabase"
     ML_EXPERIMENT = "MLExperiment"
     MOUNTED_DATA_FACTORY = "MountedDataFactory"
@@ -87,36 +89,38 @@ SERIAL_ITEM_PUBLISH_ORDER: dict[int, ItemType] = {
     1: ItemType.VARIABLE_LIBRARY,
     2: ItemType.WAREHOUSE,
     3: ItemType.MIRRORED_DATABASE,
-    4: ItemType.LAKEHOUSE,
-    5: ItemType.SQL_DATABASE,
-    6: ItemType.COSMOS_DB_DATABASE,
-    7: ItemType.ENVIRONMENT,
-    8: ItemType.USER_DATA_FUNCTION,
-    9: ItemType.EVENTHOUSE,
-    10: ItemType.SPARK_JOB_DEFINITION,
-    11: ItemType.NOTEBOOK,
-    12: ItemType.SEMANTIC_MODEL,
-    13: ItemType.REPORT,
-    14: ItemType.PAGINATED_REPORT,
-    15: ItemType.COPY_JOB,
-    16: ItemType.DATA_BUILD_TOOL_JOB,
-    17: ItemType.KQL_DATABASE,
-    18: ItemType.KQL_QUERYSET,
-    19: ItemType.DATAFLOW,
-    20: ItemType.DATA_PIPELINE,
-    21: ItemType.REFLEX,
-    22: ItemType.EVENTSTREAM,
-    23: ItemType.KQL_DASHBOARD,
-    24: ItemType.GRAPHQL_API,
-    25: ItemType.APACHE_AIRFLOW_JOB,
-    26: ItemType.MOUNTED_DATA_FACTORY,
-    27: ItemType.ONTOLOGY,
-    28: ItemType.DATA_AGENT,
-    29: ItemType.ML_EXPERIMENT,
-    30: ItemType.MAP,
-    31: ItemType.GRAPH_MODEL,
-    32: ItemType.ORG_APP,
-    33: ItemType.ORG_APP_AUDIENCE,
+    4: ItemType.MIRRORED_AZURE_DATABRICKS_CATALOG,
+    5: ItemType.LAKEHOUSE,
+    6: ItemType.SQL_DATABASE,
+    7: ItemType.COSMOS_DB_DATABASE,
+    8: ItemType.ENVIRONMENT,
+    9: ItemType.USER_DATA_FUNCTION,
+    10: ItemType.EVENTHOUSE,
+    11: ItemType.KQL_DATABASE,
+    12: ItemType.SPARK_JOB_DEFINITION,
+    13: ItemType.NOTEBOOK,
+    14: ItemType.SEMANTIC_MODEL,
+    15: ItemType.REPORT,
+    16: ItemType.PAGINATED_REPORT,
+    17: ItemType.COPY_JOB,
+    18: ItemType.DATA_BUILD_TOOL_JOB,
+    19: ItemType.KQL_QUERYSET,
+    20: ItemType.DATAFLOW,
+    21: ItemType.DATA_PIPELINE,
+    22: ItemType.REFLEX,
+    23: ItemType.EVENTSTREAM,
+    24: ItemType.KQL_DASHBOARD,
+    25: ItemType.GRAPHQL_API,
+    26: ItemType.APACHE_AIRFLOW_JOB,
+    27: ItemType.MOUNTED_DATA_FACTORY,
+    28: ItemType.ONTOLOGY,
+    29: ItemType.DATA_AGENT,
+    30: ItemType.ML_EXPERIMENT,
+    31: ItemType.MAP,
+    32: ItemType.GRAPH_MODEL,
+    33: ItemType.ORG_APP,
+    34: ItemType.ORG_APP_AUDIENCE,
+    35: ItemType.DEPLOYMENT_PLAN,
 }
 
 
@@ -125,6 +129,8 @@ class FeatureFlag(str, Enum):
 
     ENABLE_LAKEHOUSE_UNPUBLISH = "enable_lakehouse_unpublish"
     """Set to enable the deletion of Lakehouses."""
+    ENABLE_LAKEHOUSE_DEFINITION_PUBLISH = "enable_lakehouse_definition_publish"
+    """Set to enable full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions."""
     ENABLE_WAREHOUSE_UNPUBLISH = "enable_warehouse_unpublish"
     """Set to enable the deletion of Warehouses."""
     ENABLE_WAREHOUSE_DEFINITION_PUBLISH = "enable_warehouse_definition_publish"
@@ -241,7 +247,6 @@ NON_MOVABLE_ITEM_TYPES = [
 ]
 
 SHELL_ONLY_PUBLISH = [
-    ItemType.LAKEHOUSE.value,
     ItemType.SQL_DATABASE.value,
     ItemType.ML_EXPERIMENT.value,
 ]
@@ -297,6 +302,10 @@ PROPERTY_PATH_ATTR_MAPPING = {
         "sqlendpointid": "body/properties/sqlEndpointProperties/id",
     },
     ItemType.MIRRORED_DATABASE.value: {
+        "sqlendpoint": "body/properties/sqlEndpointProperties/connectionString",
+        "sqlendpointid": "body/properties/sqlEndpointProperties/id",
+    },
+    ItemType.MIRRORED_AZURE_DATABRICKS_CATALOG.value: {
         "sqlendpoint": "body/properties/sqlEndpointProperties/connectionString",
         "sqlendpointid": "body/properties/sqlEndpointProperties/id",
     },
@@ -462,6 +471,7 @@ CONFIG_SECTIONS = {
     "publish": {
         "type": dict,
         "settings": [
+            "deployment_plan",
             "exclude_regex",
             "folder_exclude_regex",
             "folder_path_to_include",
@@ -514,7 +524,7 @@ CONFIG_VALIDATION_MSGS = {
         "empty_mapping": "'{}' environment mapping cannot be empty",
         "invalid_env_key": "Environment key in '{}' must be a non-empty string, got: {}",
         "empty_env_value": "'{}' value for environment '{}' cannot be empty",
-        "strict_env_not_set": "'{}' is not set for environment '{}'. Available environments: {}. Without strict mapping, fabric-cicd ignores the setting for that environment. Add '{}' to the mapping, or set it to null to keep the default.",
+        "strict_env_not_set": "'{}' is not set for environment '{}'. Available environments: {}. Without strict mapping, the setting for that environment is ignored. Add '{}' to the mapping, or set it to null to keep the default.",
     },
     # Field validation
     "field": {

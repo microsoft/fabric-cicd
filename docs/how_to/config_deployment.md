@@ -123,6 +123,9 @@ The `publish` section is optional and controls item publishing behavior. If this
 
 ```yaml
 publish:
+    # Optional - name of the DeploymentPlan to apply (bulk publish mode only)
+    deployment_plan: <plan_name>
+
     # Optional - pattern to exclude items from publishing (no feature flag required)
     exclude_regex: <regex_pattern_string>
 
@@ -151,6 +154,11 @@ publish:
 
 ```yaml
 publish:
+    # Optional - select a different deployment plan for each environment
+    deployment_plan:
+        <env_1>: <plan_name_1>
+        <env..>: <plan_name..>
+
     # Optional - pattern to exclude items from publishing
     exclude_regex:
         <env_1>: <regex_pattern_string_1>
@@ -303,12 +311,13 @@ Fields are categorized as **required** or **optional**, which affects how missin
 
 > **Note:** When the `publish` or `unpublish` sections are omitted entirely, both operations run by default. To skip either operation, explicitly set `skip: true` for that section.
 
-| Field                                   | Required | Environment Missing Behavior    |
+| Field                                   | Required | Environment Missing Behavior*    |
 | --------------------------------------- | -------- | ------------------------------- |
 | `core.workspace_id` or `core.workspace` | ✅       | Validation error                |
 | `core.repository_directory`             | ✅       | Validation error                |
 | `core.item_types_in_scope`              | ❌       | Warning logged, setting skipped |
 | `core.parameter`                        | ❌       | Warning logged, setting skipped |
+| `publish.deployment_plan`               | ❌       | Debug logged, setting skipped   |
 | `publish.exclude_regex`                 | ❌       | Debug logged, setting skipped   |
 | `publish.folder_exclude_regex`          | ❌       | Debug logged, setting skipped   |
 | `publish.shortcut_exclude_regex`        | ❌       | Debug logged, setting skipped   |
@@ -321,7 +330,9 @@ Fields are categorized as **required** or **optional**, which affects how missin
 | `features`                              | ❌       | Warning logged, setting skipped |
 | `constants`                             | ❌       | Warning logged, setting skipped |
 
-With the `enable_strict_environment_mapping` feature flag set, a missing environment in an optional field is a validation error. See [Strict Environment Mapping](#strict-environment-mapping).
+*With the `enable_strict_environment_mapping` feature flag set, a missing environment in an optional field is a validation error, and nothing is logged for it. See [Strict Environment Mapping](#strict-environment-mapping).
+
+If `publish.deployment_plan` has no value for the target environment, publishing proceeds without executing a deployment plan; publishing itself is not skipped.
 
 ### Selective Environment Configuration
 
@@ -373,8 +384,6 @@ from fabric_cicd import change_log_level
 change_log_level()
 ```
 
-With the `enable_strict_environment_mapping` feature flag set, nothing is logged for these fields. The missing environment is a validation error instead. See [Strict Environment Mapping](#strict-environment-mapping).
-
 ### Strict Environment Mapping
 
 A missing environment in an optional field can widen a deployment. For example, a missing environment in `core.item_types_in_scope` deploys every item type, and a missing environment in `unpublish.skip` runs the unpublish step.
@@ -382,10 +391,12 @@ A missing environment in an optional field can widen a deployment. For example, 
 To make a missing environment a validation error, set the `enable_strict_environment_mapping` [feature flag](optional_feature.md#feature-flags). You can set it with `append_feature_flag()` or in the `features` section of the configuration file. With the flag set, validation reports every optional field that leaves out the target environment, and the deployment stops before anything is published:
 
 ```
-'core.item_types_in_scope' is not set for environment 'prod'. Available environments: ['dev']. Without strict mapping, fabric-cicd ignores the setting for that environment. Add 'prod' to the mapping, or set it to null to keep the default.
+'core.item_types_in_scope' is not set for environment 'prod'. Available environments: ['dev']. Without strict mapping, the setting for that environment is ignored. Add 'prod' to the mapping, or set it to null to keep the default.
 ```
 
 The check covers every optional field in the [Required vs Optional Fields](#required-vs-optional-fields) table, including `features` and each key under `constants`. It checks the target environment only.
+
+If you set the flag in the `features` section and a [configuration override](#configuration-override) also sets `features`, the override replaces the whole section. To keep strict mapping, include `enable_strict_environment_mapping` in the `features` of the override. A flag that you set with `append_feature_flag()` stays active, whatever the override contains.
 
 To leave an optional field deliberately not set for an environment, set that environment to `null`. At deployment time, `null` has the same effect as a missing key: fabric-cicd uses the default. Unlike a missing key, `null` passes validation with the flag set:
 
@@ -402,6 +413,8 @@ Before you set `null`, look at what the default does. For some fields, the defau
 - `core.item_types_in_scope`: every item type is deployed.
 - `unpublish.skip`: the unpublish step runs.
 - `unpublish.exclude_regex` and `unpublish.items_to_include`: every orphan item in scope can be unpublished.
+
+`null` is valid only as an environment value inside a mapping. A field from the table that is `null` itself, such as `item_types_in_scope: null` or `constants: null`, fails validation, with or without the flag. To leave a field not set for every environment, remove the field.
 
 `null` is not valid for the required fields `core.workspace_id`, `core.workspace` and `core.repository_directory`.
 
