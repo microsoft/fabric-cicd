@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix Org App Audience publishing failures by publishing them serially
+time: 2026-12-06T11:42:10.080124+02:00
+custom:
+    Author: shirasassoon
+    AuthorLink: https://github.com/shirasassoon
+    Issue: "1222"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1222
