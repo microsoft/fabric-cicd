@@ -142,6 +142,7 @@ class ItemPublisher(Publisher):
         """
         from fabric_cicd._items._activator import ActivatorPublisher
         from fabric_cicd._items._apacheairflowjob import ApacheAirflowJobPublisher
+        from fabric_cicd._items._appbackend import AppBackendPublisher
         from fabric_cicd._items._copyjob import CopyJobPublisher
         from fabric_cicd._items._cosmosdbdatabase import CosmosDBDatabasePublisher
         from fabric_cicd._items._dataagent import DataAgentPublisher
@@ -209,6 +210,7 @@ class ItemPublisher(Publisher):
             ItemType.ONTOLOGY: OntologyPublisher,
             ItemType.MAP: MapPublisher,
             ItemType.GRAPH_MODEL: GraphModelPublisher,
+            ItemType.APP_BACKEND: AppBackendPublisher,
             ItemType.ORG_APP: OrgAppPublisher,
             ItemType.ORG_APP_AUDIENCE: OrgAppAudiencePublisher,
             ItemType.DEPLOYMENT_PLAN: DeploymentPlanPublisher,

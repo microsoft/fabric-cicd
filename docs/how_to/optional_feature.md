@@ -33,6 +33,7 @@ append_feature_flag("<specific_flag>")
 
 | Flag Name                           | Description                                                                                        |
 | ----------------------------------- | -------------------------------------------------------------------------------------------------- |
+| `enable_appbackend_unpublish`       | Enable the deletion of App Backends                                                                |
 | `enable_cosmosdbdatabase_unpublish` | Enable the deletion of Cosmos DB Databases                                                         |
 | `enable_eventhouse_unpublish`       | Enable the deletion of Eventhouses                                                                 |
 | `enable_graphmodel_unpublish`       | Enable the deletion of Graph Models                                                                |
