@@ -21,7 +21,7 @@ from fixtures.credentials import DummyTokenCredential
 
 import fabric_cicd.publish as publish
 from fabric_cicd import append_feature_flag, constants, get_supported_feature_flags
-from fabric_cicd._common._exceptions import FailedPublishedItemStatusError, InputError, PublishError
+from fabric_cicd._common._exceptions import FailedPublishedItemStatusError, InputError, ParsingError, PublishError
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._validate_input import validate_workspace_capacity
 from fabric_cicd._items._base_publisher import ItemPublisher
@@ -2996,3 +2996,80 @@ def test_appbackend_rayfin_connector_parameterization(mock_endpoint, temp_worksp
     assert rayfin["services"]["auth"]["allowedRedirectUris"] == ["https://prod.contoso.com"]
     for relative_path, content in binary_parts.items():
         assert parts[relative_path] == content
+
+
+# =============================================================================
+# Duplicate Item Names With Item Filters
+# =============================================================================
+
+
+@pytest.mark.usefixtures("experimental_feature_flags")
+@pytest.mark.parametrize(
+    "item_filter",
+    [
+        {"item_name_exclude_regex": r"^nb_report$"},
+        {"items_to_include": ["nb_load.Notebook"]},
+    ],
+    ids=["item_name_exclude_regex", "items_to_include"],
+)
+def test_duplicate_item_name_excluded_by_item_filter_is_ignored(mock_endpoint, temp_workspace_dir, item_filter):
+    """Test that a duplicate item name left out by an item filter does not fail the publish."""
+    create_test_item(temp_workspace_dir, "sales", "nb_report", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_test_item(temp_workspace_dir, "finance", "nb_report", "Notebook", "22222222-2222-2222-2222-222222222222")
+    create_test_item(temp_workspace_dir, "sales", "nb_load", "Notebook", "33333333-3333-3333-3333-333333333333")
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", {})),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook"],
+            token_credential=DummyTokenCredential(),
+        )
+
+        publish.publish_all_items(workspace, **item_filter)
+
+        assert workspace.repository_items["Notebook"]["nb_report"].skip_publish is True
+        assert workspace.repository_items["Notebook"]["nb_load"].skip_publish is False
+
+
+@pytest.mark.usefixtures("experimental_feature_flags")
+@pytest.mark.parametrize(
+    "publish_filter",
+    [
+        {"item_name_exclude_regex": r"^nb_load$"},
+        {"items_to_include": ["NB_Report.Notebook"]},
+        {"folder_path_to_include": ["/sales"]},
+        {"folder_path_exclude_regex": r"^/finance"},
+    ],
+    ids=["item_name_exclude_regex", "items_to_include", "folder_path_to_include", "folder_path_exclude_regex"],
+)
+def test_duplicate_item_name_selected_for_publish_raises_error(mock_endpoint, temp_workspace_dir, publish_filter):
+    """Test that a duplicate item name still fails when the item filters select it, and under folder filters."""
+    create_test_item(temp_workspace_dir, "sales", "nb_report", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_test_item(temp_workspace_dir, "finance", "nb_report", "Notebook", "22222222-2222-2222-2222-222222222222")
+    create_test_item(temp_workspace_dir, "sales", "nb_load", "Notebook", "33333333-3333-3333-3333-333333333333")
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", {})),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook"],
+            token_credential=DummyTokenCredential(),
+        )
+
+        with pytest.raises(ParsingError) as exc_info:
+            publish.publish_all_items(workspace, **publish_filter)
+
+    assert "Duplicate item 'nb_report.Notebook' found in " in str(exc_info.value)
