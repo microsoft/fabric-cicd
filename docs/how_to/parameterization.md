@@ -740,7 +740,7 @@ find_replace:
           PPE: "$items.GraphModel.Sample_GraphModel.$id"
           PROD: "$items.GraphModel.Sample_GraphModel.$id"
       file_path: "/GraphQuerySet_Sample.GraphQuerySet/exportedDefinition.json"
-    - find_value: "2af52fd8-85d2-4e47-a295-6e7b311165c4"
+    - find_value: "2af52fd8-85d2-4e47-a295-6e7b311165c7
       replace_value:
           PPE: "$workspace.$id"
           PROD: "$workspace.$id"
@@ -762,7 +762,7 @@ find_replace:
     "ArtifactContents": [
         {
             "ContentType": 1,
-            "Value": "{\"$schema\":\"https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json\",\"queries\":[],\"modelReference\":{\"itemId\":\"7c3482bd-a38f-4d01-b520-242e942bda7c\",\"workspaceId\":\"2af52fd8-85d2-4e47-a295-6e7b311165c4\"}}",
+            "Value": "{\"$schema\":\"https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json\",\"queries\":[],\"modelReference\":{\"itemId\":\"7c3482bd-a38f-4d01-b520-242e942bda7c\",\"workspaceId\":\"2af52fd8-85d2-4e47-a295-6e7b311165c7\"}}",
             "ContentId": null
         }
     ],

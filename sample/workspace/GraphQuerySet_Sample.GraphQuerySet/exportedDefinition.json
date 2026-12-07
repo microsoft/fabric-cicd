@@ -1,1 +1,18 @@
-{"dependencies":[{"ArtifactType":"GraphIndex","ArtifactObjectId":"cd802df9-1660-aef9-4723-421df74d15da","FolderObjectId":"00000000-0000-0000-0000-000000000000"}],"indirectDependencies":[],"ArtifactContents":[{"ContentType":1,"Value":"{\"$schema\":\"https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json\",\"queries\":[{\"displayName\":\"query\",\"id\":\"7b7468f2-56ca-4140-a693-5364f96ce53c\",\"queryMode\":\"VisualDiagram\",\"nodes\":[{\"alias\":\"9e96b4b9-8e26-4fbf-9260-19e4c239becf\",\"posX\":886.9215464660832,\"posY\":386.974706237699,\"format\":{\"color\":\"#15C6F4\"}}],\"edges\":[]}],\"modelReference\":{\"itemId\":\"6ce06c7c-52a6-4546-b1c2-edded8151646\",\"workspaceId\":\"2af52fd8-85d2-4e47-a295-6e7b311165c7\"}}","ContentId":null}],"ConfigurationCategories":[]}
+{
+    "dependencies": [
+        {
+            "ArtifactType": "GraphIndex",
+            "ArtifactObjectId": "942bda7c-242e-b520-4d01-a38f7c3482bd",
+            "FolderObjectId": "00000000-0000-0000-0000-000000000000"
+        }
+    ],
+    "indirectDependencies": [],
+    "ArtifactContents": [
+        {
+            "ContentType": 1,
+            "Value": "{\"$schema\":\"https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json\",\"queries\":[{\"displayName\":\"query\",\"id\":\"e0d83137-8d13-4ad4-a161-cde4145cb3f0\",\"queryMode\":\"VisualDiagram\",\"nodes\":[{\"alias\":\"49d52fa8-1966-4167-a9b2-25bbf83fca61\",\"posX\":408.7595598599554,\"posY\":436.4952582315152,\"format\":{\"color\":\"#4092FF\"}},{\"alias\":\"9f42b740-2e7d-4b35-8361-438163df1df8\",\"posX\":659,\"posY\":436,\"format\":{\"color\":\"#15C6F4\"}}],\"edges\":[{\"alias\":\"9135aa96-3c94-4cc5-94a5-940bef978351\",\"sourceNodeAlias\":\"9f42b740-2e7d-4b35-8361-438163df1df8\",\"destinationNodeAlias\":\"49d52fa8-1966-4167-a9b2-25bbf83fca61\"}]}],\"modelReference\":{\"itemId\":\"7c3482bd-a38f-4d01-b520-242e942bda7c\",\"workspaceId\":\"2af52fd8-85d2-4e47-a295-6e7b311165c7\"}}",
+            "ContentId": null
+        }
+    ],
+    "ConfigurationCategories": []
+}

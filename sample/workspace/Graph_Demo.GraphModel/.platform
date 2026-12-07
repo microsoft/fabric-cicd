@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "GraphModel",
+    "displayName": "Sample_Graph"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "942bda7c-242e-b520-4d01-a38f7c3482bd"
+  }
+}
