@@ -167,11 +167,15 @@ def _resolve_changed_items(
         return [], []
 
     try:
+        # Print non-ASCII paths as-is instead of quoted and octal-escaped.
+        # surrogateescape keeps non-UTF-8 bytes so those paths still resolve.
         result = subprocess.run(
-            ["git", "diff", "--name-status", git_compare_ref],
+            ["git", "-c", "core.quotePath=false", "diff", "--name-status", git_compare_ref],
             cwd=str(git_root),
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="surrogateescape",
             check=True,
             timeout=30,
         )
@@ -216,6 +220,7 @@ def _resolve_changed_items(
                         cwd=str(git_root_resolved),
                         capture_output=True,
                         text=True,
+                        encoding="utf-8",
                         check=True,
                         timeout=30,
                     )

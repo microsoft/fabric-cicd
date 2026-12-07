@@ -4,10 +4,13 @@
 """Test publishing functionality including selective publishing based on repository content."""
 
 import base64
+import io
 import json
 import logging
 import tempfile
+import zipfile
 from pathlib import Path
+from threading import Event, Lock
 from types import SimpleNamespace
 from typing import Optional
 from unittest.mock import MagicMock, patch
@@ -1185,6 +1188,80 @@ def test_publish_org_app_with_nested_audience(mock_endpoint, temp_workspace_dir)
         assert json.loads(base64.b64decode(audience_definition["payload"]))["parentAppId"] == "mock-item-id"
 
 
+@pytest.mark.parametrize("existing_audience_count", [0, 4])
+def test_publish_sibling_org_app_audiences_without_overlapping_writes(
+    mock_endpoint, temp_workspace_dir, existing_audience_count
+):
+    """Sibling creates and updates must wait for the previous parent write to complete."""
+    app_logical_id = "11111111-1111-1111-1111-111111111111"
+    app_dir = create_test_item(temp_workspace_dir, None, "TestApp", "OrgApp", app_logical_id)
+    (app_dir / "definition.json").write_text(json.dumps({"elements": []}), encoding="utf-8")
+    audience_names = [f"Audience {index:02}" for index in range(8)]
+    for index, name in enumerate(audience_names):
+        audience_dir = create_test_item(
+            app_dir, ".children", name, "OrgAppAudience", f"22222222-2222-2222-2222-{index:012}"
+        )
+        (audience_dir / "definition.json").write_text(
+            json.dumps({"parentAppId": app_logical_id, "elementReferences": []}), encoding="utf-8"
+        )
+
+    parent_write_lock = Lock()
+    overlapping_write = Event()
+    completed_writes = []
+    deployed_items = {
+        "OrgAppAudience": {
+            name: Item("OrgAppAudience", name, "", f"existing-audience-{index}")
+            for index, name in enumerate(audience_names[:existing_audience_count])
+        }
+    }
+    default_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke(method, url, **kwargs):
+        body = kwargs.get("body", {})
+        is_create = method == "POST" and body.get("type") == "OrgAppAudience"
+        is_update = method == "POST" and "/updateDefinition" in url
+        if not (is_create or is_update):
+            return default_invoke(method, url, **kwargs)
+
+        definition = next(part for part in body["definition"]["parts"] if part["path"] == "definition.json")
+        assert json.loads(base64.b64decode(definition["payload"]))["parentAppId"] == "mock-item-id"
+        if not parent_write_lock.acquire(blocking=False):
+            overlapping_write.set()
+            msg = "FailedToUpdateParentChildRelationship: UpdateConcurrencyConflictException"
+            raise RuntimeError(msg)
+        try:
+            if not completed_writes:
+                # Hold the first operation open so parallel sibling writes hit the conflict.
+                overlapping_write.wait(timeout=1)
+            completed_writes.append("create" if is_create else "update")
+            return {"body": {"id": f"audience-{len(completed_writes)}"}}
+        finally:
+            parent_write_lock.release()
+
+    mock_endpoint.invoke.side_effect = invoke
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", deployed_items)
+        ),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["OrgApp", "OrgAppAudience"],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.publish_all_items(workspace)
+
+    assert not overlapping_write.is_set()
+    assert completed_writes.count("create") == len(audience_names) - existing_audience_count
+    assert completed_writes.count("update") == existing_audience_count
+    assert all(item.guid for item in workspace.repository_items["OrgAppAudience"].values())
+
+
 def test_publish_org_app_before_audience(mock_endpoint, temp_workspace_dir):
     """Repository discovery and publishing place apps before their audiences."""
     create_test_item(temp_workspace_dir, None, "TestApp", "OrgApp", "11111111-1111-1111-1111-111111111111")
@@ -1616,6 +1693,7 @@ def test_unpublish_feature_flag_warnings(mock_endpoint, temp_workspace_dir, capl
         ("legacy", "TestCosmosDB", "CosmosDBDatabase", "test-cosmosdb-id"),
         ("legacy", "TestEventhouse", "Eventhouse", "test-eventhouse-id"),
         ("legacy", "TestGraphModel", "GraphModel", "test-graph-model-id"),
+        ("legacy", "TestAppBackend", "AppBackend", "test-appbackend-id"),
     ]
 
     for folder, name, item_type, logical_id in test_items:
@@ -1646,6 +1724,7 @@ def test_unpublish_feature_flag_warnings(mock_endpoint, temp_workspace_dir, capl
                 "CosmosDBDatabase",
                 "Eventhouse",
                 "GraphModel",
+                "AppBackend",
             ],
             token_credential=DummyTokenCredential(),
         )
@@ -1659,6 +1738,7 @@ def test_unpublish_feature_flag_warnings(mock_endpoint, temp_workspace_dir, capl
             "Skipping unpublish for CosmosDBDatabase items because the 'enable_cosmosdbdatabase_unpublish' feature flag is not enabled.",
             "Skipping unpublish for Eventhouse items because the 'enable_eventhouse_unpublish' feature flag is not enabled.",
             "Skipping unpublish for GraphModel items because the 'enable_graphmodel_unpublish' feature flag is not enabled.",
+            "Skipping unpublish for AppBackend items because the 'enable_appbackend_unpublish' feature flag is not enabled.",
         ]
 
         for expected_warning in expected_warnings:
@@ -2534,6 +2614,278 @@ def test_empty_items_to_include_skips_environment_publish_state_checks(mock_endp
         # All environment items should be marked as skip_publish
         assert workspace.repository_items["Environment"]["EnvA"].skip_publish is True
         assert workspace.repository_items["Environment"]["EnvB"].skip_publish is True
+
+
+# =============================================================================
+# App Backend
+# =============================================================================
+
+APP_BACKEND_RAYFIN_YML = """services:
+  auth:
+    enabled: true
+    allowedRedirectUris:
+    - https://dev.contoso.com
+  data:
+    enabled: true
+    dialect: mssql
+  staticHosting:
+    enabled: true
+    indexDocument: index.html
+  functions:
+    enabled: true
+connectors:
+  salesmodel:
+    connector: fabric-semanticmodel
+    version: 1
+    config:
+      workspaceId: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+      itemId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb
+"""
+
+
+def _zip_bytes(files: dict[str, str]) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, content in files.items():
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
+def create_appbackend_item(base_path: Path, name: str = "TestAppBackend") -> tuple[Path, dict[str, bytes]]:
+    """Create an AppBackend item laid out like a Git export, returning its directory and binary parts."""
+    item_dir = create_test_item(
+        base_path, None, name, ItemType.APP_BACKEND.value, "11111111-1111-1111-1111-111111111111"
+    )
+    (item_dir / "dummy.txt").unlink()
+    text_parts = {
+        "rayfin.yml": APP_BACKEND_RAYFIN_YML,
+        ".fabric-app-metadata.json": json.dumps({"packageVersions": {"@microsoft/rayfin-cli": "1.36.2"}}),
+        "data/dab-config.json": json.dumps({"entities": {"Lead": {"source": "Leads"}}}),
+        "functions/deploymetadata.json": json.dumps({"runtime": "TypeScript", "functionsMetadata": []}),
+    }
+    binary_parts = {
+        "frontend/static-app.zip": _zip_bytes({"index.html": "<html></html>"}),
+        "functions/functions-app.zip": _zip_bytes({"host.json": "{}", "dist/function_app.js": "export {};"}),
+    }
+    for relative_path, content in text_parts.items():
+        (item_dir / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (item_dir / relative_path).write_text(content, encoding="utf-8")
+    for relative_path, content in binary_parts.items():
+        (item_dir / relative_path).parent.mkdir(parents=True, exist_ok=True)
+        (item_dir / relative_path).write_bytes(content)
+    return item_dir, binary_parts
+
+
+def test_publish_appbackend_item(mock_endpoint, temp_workspace_dir):
+    """Test that publish_all_items publishes AppBackend items when present in repository."""
+    create_test_item(temp_workspace_dir, None, "TestAppBackend", "AppBackend", "test-appbackend-id")
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", {})),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+        patch("fabric_cicd._items._appbackend.AppBackendPublisher") as mock_publisher_cls,
+    ):
+        mock_publisher = mock_publisher_cls.return_value
+
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+        publish.publish_all_items(workspace)
+
+        assert "AppBackend" in workspace.repository_items
+        mock_publisher_cls.assert_called_once_with(workspace)
+        mock_publisher.publish_all.assert_called_once()
+
+
+@pytest.mark.parametrize("deployed", [False, True], ids=["create", "update-definition"])
+def test_appbackend_publishes_full_definition(mock_endpoint, temp_workspace_dir, deployed):
+    """AppBackend is created with its full definition, or updated via updateDefinition when already deployed."""
+    item_type = ItemType.APP_BACKEND.value
+    _item_dir, binary_parts = create_appbackend_item(temp_workspace_dir)
+
+    deployed_guid = "44444444-4444-4444-4444-444444444444"
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke(method, url, **kwargs):
+        if deployed and method == "GET" and url.endswith("/items"):
+            deployed_item = {
+                "id": deployed_guid,
+                "type": item_type,
+                "displayName": "TestAppBackend",
+                "description": "",
+            }
+            return {"body": {"value": [deployed_item]}}
+        return original_invoke(method, url, **kwargs)
+
+    mock_endpoint.invoke.side_effect = invoke
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=[item_type],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.publish_all_items(workspace)
+
+    writes = [c.kwargs for c in mock_endpoint.invoke.call_args_list if c.kwargs.get("method") in {"POST", "PATCH"}]
+    assert len(writes) == 1
+    request = writes[0]
+    if deployed:
+        assert request["url"].endswith(f"/items/{deployed_guid}/updateDefinition?updateMetadata=True")
+    else:
+        assert request["url"].endswith("/items")
+        assert request["body"]["type"] == item_type
+        assert request["body"]["displayName"] == "TestAppBackend"
+    definition_body = request["body"]["definition"]
+    assert "format" not in definition_body
+    parts = {p["path"]: base64.b64decode(p["payload"]) for p in definition_body["parts"]}
+    assert set(parts) == {
+        ".platform",
+        ".fabric-app-metadata.json",
+        "rayfin.yml",
+        "data/dab-config.json",
+        "functions/deploymetadata.json",
+        "functions/functions-app.zip",
+        "frontend/static-app.zip",
+    }
+    for relative_path, content in binary_parts.items():
+        assert parts[relative_path] == content
+    assert parts["rayfin.yml"].decode("utf-8") == APP_BACKEND_RAYFIN_YML
+
+
+def test_appbackend_publish_and_unpublish_order(monkeypatch):
+    """AppBackend publishes between its neighbors in SERIAL_ITEM_PUBLISH_ORDER; unpublish is the reverse."""
+    expected = [ItemType.GRAPH_MODEL, ItemType.APP_BACKEND, ItemType.ORG_APP]
+    workspace = SimpleNamespace(
+        item_type_in_scope=[t.value for t in reversed(expected)],
+        repository_items={t.value: {"TestItem": object()} for t in expected},
+        deployed_items={t.value: {"TestItem": object()} for t in expected},
+    )
+    monkeypatch.setattr(constants, "FEATURE_FLAG", set(constants.UNPUBLISH_FLAG_MAPPING.values()))
+
+    assert [t for _, t in ItemPublisher.get_item_types_to_publish(workspace)] == expected
+    assert ItemPublisher.get_item_types_to_unpublish(workspace) == [t.value for t in reversed(expected)]
+
+
+def test_unpublish_appbackend_requires_feature_flag(mock_endpoint, temp_workspace_dir, monkeypatch, caplog):
+    """Orphaned AppBackend items are deleted only when enable_appbackend_unpublish is set."""
+    deployed_items = {"AppBackend": {"OrphanAppBackend": MagicMock(guid="orphan-appbackend-id", folder_id="")}}
+    unpublish_calls = []
+
+    def track_unpublish(_self, item_name, item_type):
+        unpublish_calls.append((item_name, item_type))
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", deployed_items)
+        ),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+        patch.object(FabricWorkspace, "_unpublish_folders", new=lambda _self, **_kwargs: None),
+        patch.object(FabricWorkspace, "_unpublish_item", new=track_unpublish),
+        caplog.at_level(logging.WARNING),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["AppBackend"],
+            token_credential=DummyTokenCredential(),
+        )
+
+        monkeypatch.setattr(constants, "FEATURE_FLAG", set())
+        publish.unpublish_all_orphan_items(workspace)
+        assert unpublish_calls == []
+        assert "'enable_appbackend_unpublish' feature flag is not enabled" in caplog.text
+
+        monkeypatch.setattr(constants, "FEATURE_FLAG", {FeatureFlag.ENABLE_APPBACKEND_UNPUBLISH.value})
+        publish.unpublish_all_orphan_items(workspace)
+        assert unpublish_calls == [("OrphanAppBackend", "AppBackend")]
+
+
+def test_appbackend_rayfin_connector_parameterization(mock_endpoint, temp_workspace_dir):
+    """rayfin.yml connector IDs and redirect URIs are replaced for the target environment, binaries are untouched."""
+    item_type = ItemType.APP_BACKEND.value
+    _item_dir, binary_parts = create_appbackend_item(temp_workspace_dir)
+    target_workspace_id = "12345678-1234-5678-abcd-1234567890ab"
+    target_model_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    parameters = {
+        "key_value_replace": [
+            {
+                "find_key": "$.connectors.salesmodel.config.workspaceId",
+                "replace_value": {"PROD": "$workspace.$id"},
+                "item_type": item_type,
+                "item_name": "TestAppBackend",
+            },
+            {
+                "find_key": "$.connectors.salesmodel.config.itemId",
+                "replace_value": {"PROD": "$items.SemanticModel.Sales.$id"},
+                "item_type": item_type,
+                "item_name": "TestAppBackend",
+            },
+        ],
+        "find_replace": [
+            {
+                "find_value": "https://dev.contoso.com",
+                "replace_value": {"PROD": "https://prod.contoso.com"},
+                "item_type": item_type,
+            }
+        ],
+    }
+    (temp_workspace_dir / "parameter.yml").write_text(yaml.safe_dump(parameters), encoding="utf-8")
+
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke(method, url, **kwargs):
+        if method == "GET" and url.endswith("/items"):
+            model = {"id": target_model_id, "type": "SemanticModel", "displayName": "Sales", "description": ""}
+            return {"body": {"value": [model]}}
+        return original_invoke(method, url, **kwargs)
+
+    mock_endpoint.invoke.side_effect = invoke
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id=target_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            environment="PROD",
+            item_type_in_scope=[item_type],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.publish_all_items(workspace)
+
+    body = next(
+        c.kwargs["body"]
+        for c in mock_endpoint.invoke.call_args_list
+        if c.kwargs.get("method") == "POST" and c.kwargs["url"].endswith("/items")
+    )
+    parts = {p["path"]: base64.b64decode(p["payload"]) for p in body["definition"]["parts"]}
+    rayfin = yaml.safe_load(parts["rayfin.yml"].decode("utf-8"))
+    assert rayfin["connectors"]["salesmodel"]["config"] == {
+        "workspaceId": target_workspace_id,
+        "itemId": target_model_id,
+    }
+    assert rayfin["services"]["auth"]["allowedRedirectUris"] == ["https://prod.contoso.com"]
+    for relative_path, content in binary_parts.items():
+        assert parts[relative_path] == content
 
 
 # =============================================================================

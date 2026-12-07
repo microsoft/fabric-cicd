@@ -1412,3 +1412,74 @@ find_replace:
 ```
 
 **Note:** The `Initial Catalog` value follows the format `sobe_wowvirtualserver-<semantic-model-id>`. Only the GUID portion needs to be parameterized.
+
+### App Backends
+
+**Case:** Connectors in an App Backend's `rayfin.yml` reference their source item (Lakehouse SQL analytics endpoint, Warehouse, SQL Database, or Semantic Model) by workspace ID and item ID. These IDs are not re-pointed automatically, even when the source item is in the same workspace, so the deployed app keeps reading from the original item.
+
+**Solution:** Use `key_value_replace` with dynamic replacement variables to set `config.workspaceId` and `config.itemId` for each connector:
+
+- **Same workspace:** use `$workspace.$id` and `$items.<item_type>.<item_name>.$id`. If the source item is deployed in the same run, it is published before the App Backend.
+- **Lakehouse SQL analytics endpoint** (`fabric-sqlanalytics` connector): the item ID is the SQL analytics endpoint ID, not the Lakehouse ID. Use `$items.Lakehouse.<lakehouse_name>.$sqlendpointid`.
+- **Different workspace:** use cross-workspace variables, such as `$workspace.<workspace_name>.$id` and `$workspace.<workspace_name>.$items.<item_type>.<item_name>.$id`.
+
+Use `find_replace` or `key_value_replace` for other environment-specific values in `rayfin.yml`, such as `allowedRedirectUris`.
+
+<span class="md-h4-nonanchor">parameter.yml file</span>
+
+```yaml
+key_value_replace:
+    # Workspace that contains the connected Semantic Model
+    - find_key: $.connectors.salesmodel.config.workspaceId
+      replace_value:
+          PPE: "$workspace.$id"
+          PROD: "$workspace.$id"
+      item_type: AppBackend
+      item_name: sales-report
+      file_path: "/sales-report.AppBackend/rayfin.yml"
+    # Connected Semantic Model, deployed in the same run before the App Backend
+    - find_key: $.connectors.salesmodel.config.itemId
+      replace_value:
+          PPE: "$items.SemanticModel.Sales.$id"
+          PROD: "$items.SemanticModel.Sales.$id"
+      item_type: AppBackend
+      item_name: sales-report
+      file_path: "/sales-report.AppBackend/rayfin.yml"
+
+find_replace:
+    # Environment-specific authentication redirect URI
+    - find_value: "https://sales-dev.contoso.com"
+      replace_value:
+          PPE: "https://sales-ppe.contoso.com"
+          PROD: "https://sales.contoso.com"
+      item_type: AppBackend
+      item_name: sales-report
+```
+
+<span class="md-h4-nonanchor">rayfin.yml file</span>
+
+```yaml
+services:
+  auth:
+    enabled: true
+    fabric:
+      enabled: true
+    allowedRedirectUris:
+    - https://sales-dev.contoso.com
+  staticHosting:
+    enabled: true
+    indexDocument: index.html
+connectors:
+  salesmodel:
+    connector: fabric-semanticmodel
+    version: 1
+    operations:
+    - name: executeQuery
+    auth:
+      type: delegated
+    config:
+      workspaceId: 11111111-1111-1111-1111-111111111111
+      itemId: 22222222-2222-2222-2222-222222222222
+```
+
+**Note:** `key_value_replace` rewrites `rayfin.yml` as YAML, so key order and formatting may change; the configuration is unchanged. Values inside `frontend/static-app.zip` and `functions/functions-app.zip` cannot be parameterized; see [App Backend](../reference/item_types.md#app-backend) for how frontends connect to the target backend.
