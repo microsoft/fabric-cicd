@@ -346,14 +346,19 @@ class ConfigValidator:
 
         A missing target environment is a validation error for required fields, and for optional fields
         when enable_strict_environment_mapping is set. Otherwise it is logged and the setting is skipped.
+        Without a target environment, a constants mapping is an error only when the flag is set.
         """
         if self.environment == "N/A":
             # Handle no target environment case
+            constants_section = self.config.get("constants")
+            has_constant_mapping = isinstance(constants_section, dict) and any(
+                isinstance(value, dict) for value in constants_section.values()
+            )
             if any(
                 field_name in section and isinstance(section[field_name], dict)
                 for section, field_name, _, _, _ in _get_config_fields(self.config)
                 if field_name != "constants"
-            ):
+            ) or (has_constant_mapping and self._strict_mapping_enabled()):
                 self.errors.append(constants.CONFIG_VALIDATION_MSGS["environment"]["no_env_with_mappings"])
             return
 

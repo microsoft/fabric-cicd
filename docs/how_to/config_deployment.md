@@ -396,6 +396,8 @@ To make a missing environment a validation error, set the `enable_strict_environ
 
 The check covers every optional field in the [Required vs Optional Fields](#required-vs-optional-fields) table, including `features` and each key under `constants`. It checks the target environment only.
 
+If you call `deploy_with_config()` without an `environment`, an environment mapping fails validation, except a mapping under `constants`. Without an environment, such a constant is not applied, and nothing is logged for it. With the flag set, a mapping under `constants` also fails validation.
+
 If you set the flag in the `features` section and a [configuration override](#configuration-override) also sets `features`, the override replaces the whole section. To keep strict mapping, include `enable_strict_environment_mapping` in the `features` of the override. A flag that you set with `append_feature_flag()` stays active, whatever the override contains.
 
 To leave an optional field deliberately not set for an environment, set that environment to `null`. At deployment time, `null` has the same effect as a missing key: fabric-cicd uses the default. Unlike a missing key, `null` passes validation with the flag set:

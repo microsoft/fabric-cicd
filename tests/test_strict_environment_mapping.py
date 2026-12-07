@@ -119,6 +119,12 @@ class TestWithoutStrictFlag:
 
         _validate(tmp_path, config)
 
+    def test_constant_mapping_without_environment_passes(self, tmp_path):
+        """Test a constants mapping passes validation when no environment is given."""
+        config = _config_with(None, "constants", {"ACCEPTED_ITEM_TYPES": {"DEV": ["Notebook"]}})
+
+        _validate(tmp_path, config, environment="N/A")
+
     @pytest.mark.parametrize(
         ("section", "field", "value", "level"),
         [
@@ -177,6 +183,32 @@ class TestWithStrictFlag:
         assert "will be skipped" not in caplog.text
 
     @pytest.mark.usefixtures("strict_flag")
+    @pytest.mark.parametrize(
+        "extra_mapping",
+        [None, ("core", "item_types_in_scope", {"DEV": ["Notebook"]})],
+        ids=["constants-only", "with-other-mapping"],
+    )
+    def test_constant_mapping_without_environment_fails(self, tmp_path, extra_mapping):
+        """Test a constants mapping is an error when no environment is given, reported once with other mappings."""
+        config = _config_with(None, "constants", {"ACCEPTED_ITEM_TYPES": {"DEV": ["Notebook"]}})
+        if extra_mapping:
+            config = _config_with(*extra_mapping, base=config)
+
+        with pytest.raises(ConfigValidationError) as error:
+            _validate(tmp_path, config, environment="N/A")
+
+        assert error.value.validation_errors == [
+            constants.CONFIG_VALIDATION_MSGS["environment"]["no_env_with_mappings"]
+        ]
+
+    @pytest.mark.usefixtures("strict_flag")
+    def test_flat_constant_without_environment_passes(self, tmp_path):
+        """Test a flat constant passes when no environment is given, because it is not a mapping."""
+        config = _config_with(None, "constants", {"ACCEPTED_ITEM_TYPES": ["Notebook"]})
+
+        _validate(tmp_path, config, environment="N/A")
+
+    @pytest.mark.usefixtures("strict_flag")
     def test_every_missing_setting_is_reported_at_once(self, tmp_path):
         """Test all missing settings are collected into one validation error."""
         config = _config_with("core", "item_types_in_scope", {"DEV": ["Notebook"]})
@@ -226,6 +258,18 @@ class TestStrictFlagFromConfigFile:
             _validate(tmp_path, config)
 
         assert error.value.validation_errors == [_strict_error("core.item_types_in_scope")]
+
+    def test_flag_in_features_list_without_environment(self, tmp_path):
+        """Test the flag in a features list enables the check for constants when no environment is given."""
+        config = _config_with(None, "features", [STRICT_FLAG])
+        config = _config_with(None, "constants", {"ACCEPTED_ITEM_TYPES": {"DEV": ["Notebook"]}}, base=config)
+
+        with pytest.raises(ConfigValidationError) as error:
+            _validate(tmp_path, config, environment="N/A")
+
+        assert error.value.validation_errors == [
+            constants.CONFIG_VALIDATION_MSGS["environment"]["no_env_with_mappings"]
+        ]
 
     def test_flag_in_features_mapping_for_target_environment(self, tmp_path):
         """Test the flag in the features mapping of the target environment enables the check."""
