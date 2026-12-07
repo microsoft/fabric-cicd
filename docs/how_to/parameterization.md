@@ -729,7 +729,7 @@ key_value_replace:
 
 **Case:** A Graph Query Set references a Graph Model in the same workspace using explicit item and workspace IDs in the embedded `modelReference` in `exportedDefinition.json`. Parameterize both IDs to point the query set to the corresponding Graph Model in the target workspace.
 
-**Solution:** Inspect the definition file and use the item and workspace IDs from `modelReference` as the `find_value` values. The example below points `GraphQuerySet_Sample` to `Sample_GraphModel` in the target workspace.
+**Solution:** Inspect the definition file and use the item and workspace IDs from `modelReference` as the `find_value` values. The example below points `GraphQuerySet_Sample` to `Sample_Graph` in the target workspace.
 
 <span class="md-h4-nonanchor">parameter.yml file</span>
 
@@ -737,10 +737,10 @@ key_value_replace:
 find_replace:
     - find_value: "7c3482bd-a38f-4d01-b520-242e942bda7c"
       replace_value:
-          PPE: "$items.GraphModel.Sample_GraphModel.$id"
-          PROD: "$items.GraphModel.Sample_GraphModel.$id"
+          PPE: "$items.GraphModel.Sample_Graph.$id"
+          PROD: "$items.GraphModel.Sample_Graph.$id"
       file_path: "/GraphQuerySet_Sample.GraphQuerySet/exportedDefinition.json"
-    - find_value: "2af52fd8-85d2-4e47-a295-6e7b311165c7
+    - find_value: "2af52fd8-85d2-4e47-a295-6e7b311165c7"
       replace_value:
           PPE: "$workspace.$id"
           PROD: "$workspace.$id"
