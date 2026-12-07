@@ -47,6 +47,7 @@ class ItemType(str, Enum):
     """Enumeration of supported Microsoft Fabric item types."""
 
     APACHE_AIRFLOW_JOB = "ApacheAirflowJob"
+    APP_BACKEND = "AppBackend"
     COPY_JOB = "CopyJob"
     COSMOS_DB_DATABASE = "CosmosDBDatabase"
     DATA_AGENT = "DataAgent"
@@ -118,9 +119,10 @@ SERIAL_ITEM_PUBLISH_ORDER: dict[int, ItemType] = {
     30: ItemType.ML_EXPERIMENT,
     31: ItemType.MAP,
     32: ItemType.GRAPH_MODEL,
-    33: ItemType.ORG_APP,
-    34: ItemType.ORG_APP_AUDIENCE,
-    35: ItemType.DEPLOYMENT_PLAN,
+    33: ItemType.APP_BACKEND,
+    34: ItemType.ORG_APP,
+    35: ItemType.ORG_APP_AUDIENCE,
+    36: ItemType.DEPLOYMENT_PLAN,
 }
 
 
@@ -145,6 +147,8 @@ class FeatureFlag(str, Enum):
     """Set to enable the deletion of Cosmos DB Databases."""
     ENABLE_GRAPHMODEL_UNPUBLISH = "enable_graphmodel_unpublish"
     """Set to enable the deletion of Graph Models."""
+    ENABLE_APPBACKEND_UNPUBLISH = "enable_appbackend_unpublish"
+    """Set to enable the deletion of App Backends."""
     ENABLE_SHORTCUT_PUBLISH = "enable_shortcut_publish"
     """Set to enable deploying shortcuts with the lakehouse."""
     DISABLE_WORKSPACE_FOLDER_PUBLISH = "disable_workspace_folder_publish"
@@ -195,6 +199,7 @@ UNPUBLISH_FLAG_MAPPING = {
     ItemType.KQL_DATABASE.value: FeatureFlag.ENABLE_KQLDATABASE_UNPUBLISH.value,
     ItemType.COSMOS_DB_DATABASE.value: FeatureFlag.ENABLE_COSMOSDBDATABASE_UNPUBLISH.value,
     ItemType.GRAPH_MODEL.value: FeatureFlag.ENABLE_GRAPHMODEL_UNPUBLISH.value,
+    ItemType.APP_BACKEND.value: FeatureFlag.ENABLE_APPBACKEND_UNPUBLISH.value,
 }
 
 # Item Type

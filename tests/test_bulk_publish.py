@@ -4,9 +4,11 @@
 """Tests for bulk publish feature: flag validation, fallback logic, item preparation, and end-to-end bulk flow."""
 
 import base64
+import io
 import json
 import re
 import tempfile
+import zipfile
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -2213,6 +2215,91 @@ class TestBulkPublishPurgeData:
         options = bodies[0]["options"]
         assert options == {"allowPairingByName": True}
         assert "itemOptionsByLogicalId" not in options
+
+
+@pytest.mark.usefixtures("bulk_publish_flags")
+def test_appbackend_bulk_publish_payload(mock_endpoint, temp_workspace_dir):
+    """Bulk mode stages AppBackend after the SemanticModel its connector references and keeps ZIP parts intact."""
+    model_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+    app_id = "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
+    create_test_item_dir(temp_workspace_dir, None, "Sales", "SemanticModel", "22222222-2222-2222-2222-222222222222")
+    app_dir = create_test_item_dir(
+        temp_workspace_dir, None, "SalesApp", "AppBackend", "11111111-1111-1111-1111-111111111111"
+    )
+    (app_dir / "dummy.txt").unlink()
+    (app_dir / "rayfin.yml").write_text(
+        "connectors:\n  salesmodel:\n    config:\n      itemId: bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb\n",
+        encoding="utf-8",
+    )
+    (app_dir / "frontend").mkdir()
+    zip_buffer = io.BytesIO()
+    with zipfile.ZipFile(zip_buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("index.html", "<html></html>")
+    (app_dir / "frontend" / "static-app.zip").write_bytes(zip_buffer.getvalue())
+    create_parameter_file(
+        temp_workspace_dir,
+        "key_value_replace:\n"
+        '  - find_key: "$.connectors.salesmodel.config.itemId"\n'
+        "    item_type: AppBackend\n"
+        "    replace_value:\n"
+        '      PPE: "$items.SemanticModel.Sales.$id"\n',
+    )
+
+    deployed = []
+    bodies = []
+    guids = {"SemanticModel": model_id, "AppBackend": app_id}
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke(method, url, **kwargs):
+        if method == "GET" and url.endswith("/items"):
+            return {"body": {"value": list(deployed)}}
+        if method == "POST" and "bulkImportDefinitions" in url:
+            bodies.append(kwargs["body"])
+            details = []
+            for item_folder in sorted({p["path"].split("/")[1] for p in kwargs["body"]["definitionParts"]}):
+                name, item_type = item_folder.rsplit(".", 1)
+                deployed.append({"id": guids[item_type], "type": item_type, "displayName": name, "description": ""})
+                details.append({
+                    "itemType": item_type,
+                    "itemDisplayName": name,
+                    "itemId": guids[item_type],
+                    "operationType": "Create",
+                })
+            return {"body": {"importItemDefinitionsDetails": details}}
+        return original_invoke(method, url, **kwargs)
+
+    mock_endpoint.invoke.side_effect = invoke
+
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id=VALID_WORKSPACE_ID,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["SemanticModel", "AppBackend"],
+            environment="PPE",
+            token_credential=DummyTokenCredential(),
+        )
+        with patch.object(workspace, "_publish_item") as standard_publish:
+            publish.publish_all_items(workspace)
+
+        assert workspace.bulk_publish_enabled is True
+        standard_publish.assert_not_called()
+        assert workspace.repository_items["AppBackend"]["SalesApp"].guid == app_id
+
+    assert len(bodies) == 2
+    assert get_bulk_part_names(bodies[0]) == {"Sales"}
+    assert {p["path"] for p in bodies[1]["definitionParts"]} == {
+        "/SalesApp.AppBackend/.platform",
+        "/SalesApp.AppBackend/rayfin.yml",
+        "/SalesApp.AppBackend/frontend/static-app.zip",
+    }
+    assert f"itemId: {model_id}" in get_bulk_part_content(bodies[1], "/rayfin.yml")
+    zip_part = next(p for p in bodies[1]["definitionParts"] if p["path"].endswith("/static-app.zip"))
+    assert base64.b64decode(zip_part["payload"]) == zip_buffer.getvalue()
 
 
 @pytest.mark.usefixtures("bulk_publish_flags")
