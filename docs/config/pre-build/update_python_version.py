@@ -21,7 +21,7 @@ def on_page_markdown(markdown, **kwargs):
 
             # Extract min and max versions
             min_version = "3.11"  # fallback
-            max_version = "3.14"  # fallback
+            max_version = "3.15"  # fallback
 
             if requires_python:
                 min_match = re.search(r">=(\d+\.\d+)", requires_python)
@@ -30,7 +30,7 @@ def on_page_markdown(markdown, **kwargs):
                 if min_match:
                     min_version = min_match.group(1)
                 if max_match:
-                    # Convert exclusive max to inclusive (e.g., <3.15 means up to 3.14)
+                    # Convert exclusive max to inclusive (e.g., <3.16 means up to 3.15)
                     max_parts = max_match.group(1).split(".")
                     max_major = int(max_parts[0])
                     max_minor = int(max_parts[1])
@@ -41,7 +41,7 @@ def on_page_markdown(markdown, **kwargs):
             # Use fallback values
 
             min_version = "3.11"
-            max_version = "3.14"
+            max_version = "3.15"
 
         # Replace placeholders
         markdown = markdown.replace("<!--MIN-PYTHON-VERSION-->", min_version)
