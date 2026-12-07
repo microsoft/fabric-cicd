@@ -1,0 +1,11 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/fabric/gitIntegration/platformProperties/2.0.0/schema.json",
+  "metadata": {
+    "type": "GraphQuerySet",
+    "displayName": "GraphQuerySet_Sample"
+  },
+  "config": {
+    "version": "2.0",
+    "logicalId": "185c04dd-7b31-bdd2-4da9-a22f64cbf7ae"
+  }
+}

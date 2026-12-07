@@ -286,6 +286,7 @@ REFLEX_WORKSPACE_ID_REFERENCE_REGEX = (
     rf"{DEFAULT_GUID}"
     r'(\\")'
 )
+GRAPH_QUERY_SET_WORKSPACE_ID_REFERENCE_REGEX = rf'("FolderObjectId"\s*:\s*"){DEFAULT_GUID}(")'
 DATAFLOW_SOURCE_REGEX = (
     r'(PowerPlatform\.Dataflows)(?:\(\[\]\))?[\s\S]*?workspaceId\s*=\s*"(.*?)"[\s\S]*?dataflowId\s*=\s*"(.*?)"'
 )

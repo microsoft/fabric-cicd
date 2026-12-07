@@ -130,9 +130,8 @@
 ## Graph Query Set
 
 - **Parameterization:**
-    - References using Graph Model logical IDs are automatically updated to point to the corresponding models in the target workspace.
-    - References to items outside the target workspace or those using environment-specific item IDs must be parameterized in `parameter.yml`.
-    - If `exportedDefinition.json` contains physical item and workspace IDs in the embedded `modelReference`, parameterize both using `$items.GraphModel.<model_name>.$id` and `$workspace.$id` for a Graph Model in the target workspace.
+    - Review the Graph Query Set definition file to determine whether Graph Model references require parameterization in `parameter.yml`, even when the Graph Query Set and Graph Model are in the same workspace. Logical IDs and default workspace IDs are automatically updated; item IDs or explicit workspace IDs must be parameterized when those IDs need to change.
+- **Initial deployment** may leave query nodes missing from the Graph Query Set editor. Manually save and load the source Graph Model data, then re-add the nodes in the editor before running the query.
 
 ## KQL Database
 
