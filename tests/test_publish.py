@@ -1544,11 +1544,14 @@ def test_publish_graph_model_item(mock_endpoint, temp_workspace_dir):
 
 @pytest.mark.parametrize("already_deployed", [False, True], ids=["create", "update"])
 def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch, already_deployed):
-    """Publish the Graph Model first and resolve query references in create and update payloads."""
+    """Resolve exported dependencies and parameterized model references without modifying repository files."""
+    temp_workspace_dir = temp_workspace_dir.resolve()
     monkeypatch.setattr(constants, "FEATURE_FLAG", {FeatureFlag.DISABLE_WORKSPACE_FOLDER_PUBLISH.value})
     model_logical_id = "11111111-1111-1111-1111-111111111111"
     model_id = "22222222-2222-2222-2222-222222222222"
     query_id = "33333333-3333-3333-3333-333333333333"
+    source_model_id = "77777777-7777-4777-8777-777777777777"
+    source_workspace_id = "88888888-8888-4888-8888-888888888888"
     create_test_item(temp_workspace_dir, None, "TestGraph", ItemType.GRAPH_MODEL.value, model_logical_id)
     query_dir = create_test_item(
         temp_workspace_dir,
@@ -1558,21 +1561,53 @@ def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch,
         "44444444-4444-4444-4444-444444444444",
     )
     (query_dir / "dummy.txt").unlink()
+    query_definition = {
+        "$schema": (
+            "https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json"
+        ),
+        "queries": [],
+        "modelReference": {"itemId": source_model_id, "workspaceId": source_workspace_id},
+    }
     definition = {
-        "graphInstanceObjectId": model_logical_id,
-        "graphInstanceFolderObjectId": "55555555-5555-5555-5555-555555555555",
-        "workspaceId": constants.DEFAULT_GUID,
-        "queries": [
+        "dependencies": [
             {
-                "displayName": "TestQuery",
-                "id": "66666666-6666-4666-8666-666666666666",
-                "queryMode": "GQLCode",
-                "GqlQueryText": "RETURN 1",
+                "ArtifactType": "GraphIndex",
+                "ArtifactObjectId": model_logical_id,
+                "FolderObjectId": constants.DEFAULT_GUID,
             }
         ],
+        "indirectDependencies": [],
+        "ArtifactContents": [
+            {"ContentType": 1, "Value": json.dumps(query_definition, separators=(",", ":")), "ContentId": None}
+        ],
+        "ConfigurationCategories": [],
     }
-    definition_path = query_dir / "graphQuerySet.json"
-    definition_path.write_text(json.dumps(definition), encoding="utf-8")
+    definition_path = query_dir / "exportedDefinition.json"
+    original_definition = json.dumps(definition, indent=4) + "\n"
+    definition_path.write_text(original_definition, encoding="utf-8")
+    parameter_path = temp_workspace_dir / "parameter.yml"
+    parameter_path.write_text(
+        yaml.safe_dump({
+            "find_replace": [
+                {
+                    "find_value": source_model_id,
+                    "replace_value": {"PROD": "$items.GraphModel.TestGraph.$id"},
+                    "file_path": f"/{query_dir.name}/exportedDefinition.json",
+                },
+                {
+                    "find_value": source_workspace_id,
+                    "replace_value": {"PROD": "$workspace.$id"},
+                    "file_path": f"/{query_dir.name}/exportedDefinition.json",
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+    repository_files = {
+        path.relative_to(temp_workspace_dir): path.read_bytes()
+        for path in temp_workspace_dir.rglob("*")
+        if path.is_file()
+    }
     items = [
         {"id": model_id, "type": ItemType.GRAPH_MODEL.value, "displayName": "TestGraph", "description": ""},
         {"id": query_id, "type": ItemType.GRAPH_QUERY_SET.value, "displayName": "TestQuery", "description": ""},
@@ -1596,6 +1631,7 @@ def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch,
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            environment="PROD",
             repository_directory=str(temp_workspace_dir),
             item_type_in_scope=[ItemType.GRAPH_QUERY_SET.value, ItemType.GRAPH_MODEL.value],
             token_credential=DummyTokenCredential(),
@@ -1614,13 +1650,27 @@ def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch,
             ItemType.GRAPH_QUERY_SET.value,
         ]
     parts = {part["path"]: part for part in publish_requests[1][1]["definition"]["parts"]}
-    assert set(parts) == {".platform", "graphQuerySet.json"}
-    assert json.loads(base64.b64decode(parts["graphQuerySet.json"]["payload"])) == {
-        **definition,
-        "graphInstanceObjectId": model_id,
+    assert set(parts) == {".platform", "exportedDefinition.json"}
+    published_text = base64.b64decode(parts["exportedDefinition.json"]["payload"]).decode("utf-8")
+    published_definition = json.loads(published_text)
+    published_query_definition = json.loads(published_definition["ArtifactContents"][0]["Value"])
+    assert published_query_definition["modelReference"] == {
+        "itemId": model_id,
         "workspaceId": workspace.workspace_id,
     }
-    assert json.loads(definition_path.read_text(encoding="utf-8")) == definition
+    assert published_definition["dependencies"] == [
+        {"ArtifactType": "GraphIndex", "ArtifactObjectId": model_id, "FolderObjectId": constants.DEFAULT_GUID}
+    ]
+    assert published_text == (
+        original_definition.replace(model_logical_id, model_id)
+        .replace(source_model_id, model_id)
+        .replace(source_workspace_id, workspace.workspace_id)
+    )
+    assert {
+        path.relative_to(temp_workspace_dir): path.read_bytes()
+        for path in temp_workspace_dir.rglob("*")
+        if path.is_file()
+    } == repository_files
 
 
 @pytest.mark.parametrize("delete_model", [False, True])
