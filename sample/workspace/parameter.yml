@@ -93,7 +93,7 @@ find_replace:
           PPE: "$items.Lakehouse.Graph_Source_LH.$id"
           PROD: "$items.Lakehouse.Graph_Source_LH.$id"
       file_path: "/Sample_Graph.GraphModel/dataSources.json"
-    - find_value: "6ce06c7c-52a6-4546-b1c2-edded8151646"
+    - find_value: "7c3482bd-a38f-4d01-b520-242e942bda7c"
       replace_value:
           PPE: "$items.GraphModel.Sample_Graph.$id"
           PROD: "$items.GraphModel.Sample_Graph.$id"
