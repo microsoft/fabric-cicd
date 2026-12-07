@@ -723,6 +723,55 @@ key_value_replace:
 }
 ```
 
+### Graph Query Sets
+
+#### `find_replace` Parameterization Case
+
+**Case:** A Graph Query Set references a Graph Model in the same workspace using explicit item and workspace IDs in the embedded `modelReference` in `exportedDefinition.json`. Parameterize both IDs to point the query set to the corresponding Graph Model in the target workspace.
+
+**Solution:** Inspect the definition file and use the item and workspace IDs from `modelReference` as the `find_value` values. The example below points `GraphQuerySet_Sample` to `Sample_GraphModel` in the target workspace.
+
+<span class="md-h4-nonanchor">parameter.yml file</span>
+
+```yaml
+find_replace:
+    - find_value: "7c3482bd-a38f-4d01-b520-242e942bda7c"
+      replace_value:
+          PPE: "$items.GraphModel.Sample_GraphModel.$id"
+          PROD: "$items.GraphModel.Sample_GraphModel.$id"
+      file_path: "/GraphQuerySet_Sample.GraphQuerySet/exportedDefinition.json"
+    - find_value: "2af52fd8-85d2-4e47-a295-6e7b311165c4"
+      replace_value:
+          PPE: "$workspace.$id"
+          PROD: "$workspace.$id"
+      file_path: "/GraphQuerySet_Sample.GraphQuerySet/exportedDefinition.json"
+```
+
+<span class="md-h4-nonanchor">exportedDefinition.json file</span>
+
+```json
+{
+    "dependencies": [
+        {
+            "ArtifactType": "GraphIndex",
+            "ArtifactObjectId": "942bda7c-242e-b520-4d01-a38f7c3482bd",
+            "FolderObjectId": "00000000-0000-0000-0000-000000000000"
+        }
+    ],
+    "indirectDependencies": [],
+    "ArtifactContents": [
+        {
+            "ContentType": 1,
+            "Value": "{\"$schema\":\"https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json\",\"queries\":[],\"modelReference\":{\"itemId\":\"7c3482bd-a38f-4d01-b520-242e942bda7c\",\"workspaceId\":\"2af52fd8-85d2-4e47-a295-6e7b311165c4\"}}",
+            "ContentId": null
+        }
+    ],
+    "ConfigurationCategories": []
+}
+```
+
+If you need to repoint the query set to a Graph Model in another workspace, use `$workspace.<workspace_name>.$items.GraphModel.<model_name>.$id` for the item ID and `$workspace.<workspace_name>.$id` for the workspace ID. Specify the workspace and model names for each environment, and ensure the deploying identity has access to the referenced workspace.
+
 ### Notebooks
 
 #### `find_replace` Parameterization Case
