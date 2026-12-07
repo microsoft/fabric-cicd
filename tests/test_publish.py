@@ -1562,7 +1562,14 @@ def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch,
         "graphInstanceObjectId": model_logical_id,
         "graphInstanceFolderObjectId": "55555555-5555-5555-5555-555555555555",
         "workspaceId": constants.DEFAULT_GUID,
-        "queries": [{"displayName": "TestQuery", "queryMode": "GQLCode", "gqlQueryText": "RETURN 1"}],
+        "queries": [
+            {
+                "displayName": "TestQuery",
+                "id": "66666666-6666-4666-8666-666666666666",
+                "queryMode": "GQLCode",
+                "GqlQueryText": "RETURN 1",
+            }
+        ],
     }
     definition_path = query_dir / "graphQuerySet.json"
     definition_path.write_text(json.dumps(definition), encoding="utf-8")
