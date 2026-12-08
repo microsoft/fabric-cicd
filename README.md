@@ -26,7 +26,7 @@ Section Overview:
 
 ## Installation
 
-> **Upcoming breaking change:** The next release will require Python 3.11 or later. Python 3.9 and 3.10 will no longer be supported.
+> **Upcoming breaking change:** The next release (v1.6.0) will require Python 3.11 or later. Python 3.9 and 3.10 will no longer be supported.
 
 To install fabric-cicd, run:
 
