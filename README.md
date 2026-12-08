@@ -18,13 +18,15 @@ All documentation is hosted on our [fabric-cicd](https://microsoft.github.io/fab
 
 Section Overview:
 
--   [Home](https://microsoft.github.io/fabric-cicd/latest/)
--   [How To](https://microsoft.github.io/fabric-cicd/latest/how_to/)
--   [Examples](https://microsoft.github.io/fabric-cicd/latest/example/)
--   [Changelog](https://microsoft.github.io/fabric-cicd/latest/changelog/)
--   [About](https://microsoft.github.io/fabric-cicd/latest/help/) - Inclusive of Support & Security Policies
+- [Home](https://microsoft.github.io/fabric-cicd/latest/)
+- [How To](https://microsoft.github.io/fabric-cicd/latest/how_to/)
+- [Examples](https://microsoft.github.io/fabric-cicd/latest/example/)
+- [Changelog](https://microsoft.github.io/fabric-cicd/latest/changelog/)
+- [About](https://microsoft.github.io/fabric-cicd/latest/help/) - Inclusive of Support & Security Policies
 
 ## Installation
+
+> **Upcoming breaking change:** The next release will require Python 3.11 or later. Python 3.9 and 3.10 will no longer be supported.
 
 To install fabric-cicd, run:
 
