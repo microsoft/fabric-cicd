@@ -10,7 +10,7 @@ from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX as VALID_GUI
 from fabric_cicd._common._validate_env_vars import validate_env_var_api_url
 
 # General
-VERSION = "1.5.0"
+VERSION = "1.6.0"
 DEFAULT_GUID = "00000000-0000-0000-0000-000000000000"
 FEATURE_FLAG = set()
 VALID_ENABLE_FLAGS = ["1", "true", "yes"]
@@ -59,6 +59,7 @@ class ItemType(str, Enum):
     EVENTHOUSE = "Eventhouse"
     EVENTSTREAM = "Eventstream"
     GRAPH_MODEL = "GraphModel"
+    GRAPH_QUERY_SET = "GraphQuerySet"
     GRAPHQL_API = "GraphQLApi"
     KQL_DASHBOARD = "KQLDashboard"
     KQL_DATABASE = "KQLDatabase"
@@ -119,10 +120,11 @@ SERIAL_ITEM_PUBLISH_ORDER: dict[int, ItemType] = {
     30: ItemType.ML_EXPERIMENT,
     31: ItemType.MAP,
     32: ItemType.GRAPH_MODEL,
-    33: ItemType.APP_BACKEND,
-    34: ItemType.ORG_APP,
-    35: ItemType.ORG_APP_AUDIENCE,
-    36: ItemType.DEPLOYMENT_PLAN,
+    33: ItemType.GRAPH_QUERY_SET,
+    34: ItemType.APP_BACKEND,
+    35: ItemType.ORG_APP,
+    36: ItemType.ORG_APP_AUDIENCE,
+    37: ItemType.DEPLOYMENT_PLAN,
 }
 
 

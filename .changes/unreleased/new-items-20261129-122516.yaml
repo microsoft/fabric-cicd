@@ -1,8 +1,0 @@
-kind: new-items
-body: Add support for Mirrored Azure Databricks Catalog items
-time: 2026-11-29T12:25:16.708Z
-custom:
-    Author: furmangg
-    AuthorLink: https://github.com/furmangg
-    Issue: "1066"
-    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1066

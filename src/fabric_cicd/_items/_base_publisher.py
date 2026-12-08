@@ -155,6 +155,7 @@ class ItemPublisher(Publisher):
         from fabric_cicd._items._eventstream import EventstreamPublisher
         from fabric_cicd._items._graphmodel import GraphModelPublisher
         from fabric_cicd._items._graphqlapi import GraphQLApiPublisher
+        from fabric_cicd._items._graphqueryset import GraphQuerySetPublisher
         from fabric_cicd._items._kqldashboard import KQLDashboardPublisher
         from fabric_cicd._items._kqldatabase import KQLDatabasePublisher
         from fabric_cicd._items._kqlqueryset import KQLQuerysetPublisher
@@ -210,6 +211,7 @@ class ItemPublisher(Publisher):
             ItemType.ONTOLOGY: OntologyPublisher,
             ItemType.MAP: MapPublisher,
             ItemType.GRAPH_MODEL: GraphModelPublisher,
+            ItemType.GRAPH_QUERY_SET: GraphQuerySetPublisher,
             ItemType.APP_BACKEND: AppBackendPublisher,
             ItemType.ORG_APP: OrgAppPublisher,
             ItemType.ORG_APP_AUDIENCE: OrgAppAudiencePublisher,
