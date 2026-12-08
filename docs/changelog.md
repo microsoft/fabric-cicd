@@ -1,25 +1,53 @@
 # Changelog
 
-## [v1.5.0](https://pypi.org/project/fabric-cicd/1.5.0) - December 2, 2026
+## [v1.6.0](https://pypi.org/project/fabric-cicd/1.6.0) - December 09, 2026
 
 ### 🆕 New Items Support
 
-* Add support for Org App and Org App Audience items by [ayeshurun](https://github.com/ayeshurun) ([#1026](https://github.com/microsoft/fabric-cicd/issues/1026))
+- Add support for Deployment Plan item by [shirasassoon](https://github.com/shirasassoon) ([#1138](https://github.com/microsoft/fabric-cicd/issues/1138))
+- Add support for Mirrored Azure Databricks Catalog items by [furmangg](https://github.com/furmangg) ([#1066](https://github.com/microsoft/fabric-cicd/issues/1066))
+- Add support for App Backend items by [moryachok](https://github.com/moryachok) ([#1122](https://github.com/microsoft/fabric-cicd/issues/1122))
+- Add support for Graph Query Set item by [shirasassoon](https://github.com/shirasassoon) ([#1133](https://github.com/microsoft/fabric-cicd/issues/1133))
 
 ### ✨ New Functionality
 
-* Add the `$sqlendpointfqdn` dynamic replacement variable for resolving a SQL Database endpoint FQDN without the server port by [shirasassoon](https://github.com/shirasassoon) ([#1140](https://github.com/microsoft/fabric-cicd/issues/1140))
-* Add the `enable_strict_semantic_model_binding` feature flag to fail the deployment on semantic model binding errors by [arhx91](https://github.com/arhx91) ([#1157](https://github.com/microsoft/fabric-cicd/issues/1157))
-* Add opt-in Warehouse SQL project deployment while preserving shell-only publishing by default by [shirasassoon](https://github.com/shirasassoon) ([#961](https://github.com/microsoft/fabric-cicd/issues/961))
-* Add the `EXTRA_HEADERS` constant to send custom HTTP headers on every Fabric API request by [yaronpri](https://github.com/yaronpri) ([#1186](https://github.com/microsoft/fabric-cicd/issues/1186))
+- Add opt-in Lakehouse definition publishing with data access roles and ALM settings by [shirasassoon](https://github.com/shirasassoon) ([#1073](https://github.com/microsoft/fabric-cicd/issues/1073))
+- Add support for executing a deployment plan during bulk publishing by [shirasassoon](https://github.com/shirasassoon) ([#1177](https://github.com/microsoft/fabric-cicd/issues/1177))
+- Add the `enable_strict_environment_mapping` feature flag to fail config validation when an optional field's environment mapping leaves out the target environment, and accept `null` in optional environment mappings by [arhx91](https://github.com/arhx91) ([#1183](https://github.com/microsoft/fabric-cicd/issues/1183))
+- Fail repository parsing when two items in scope share the same item type and name by [zshubai](https://github.com/zshubai) ([#1185](https://github.com/microsoft/fabric-cicd/issues/1185))
+- Add support for Python 3.15 by [shirasassoon](https://github.com/shirasassoon) ([#1219](https://github.com/microsoft/fabric-cicd/issues/1219))
 
 ### 🔧 Bug Fix
 
-* Add a feature flag to allow data purging during Semantic Model updates by [shirasassoon](https://github.com/shirasassoon) ([#1035](https://github.com/microsoft/fabric-cicd/issues/1035))
-* Prevent `key_value_replace` from corrupting non-YAML/JSON files by [shirasassoon](https://github.com/shirasassoon) ([#1153](https://github.com/microsoft/fabric-cicd/issues/1153))
-* Prevent false DataPipeline dependency cycles from unrelated GUID-valued fields by [mhatipog](https://github.com/mhatipog) ([#1163](https://github.com/microsoft/fabric-cicd/issues/1163))
-* Reset publish selection filters between consecutive publish calls on a shared FabricWorkspace by [mhatipog](https://github.com/mhatipog) ([#1162](https://github.com/microsoft/fabric-cicd/issues/1162))
-* Keep failed items in PublishError when post_publish_all() also fails by [arhx91](https://github.com/arhx91) ([#1174](https://github.com/microsoft/fabric-cicd/issues/1174))
+- Limit selective orphan cleanup to folders affected by the selected item deletions by [mhatipog](https://github.com/mhatipog) ([#1188](https://github.com/microsoft/fabric-cicd/issues/1188))
+- Fix deployment dependency handling between KQL databases and semantic models by [shirasassoon](https://github.com/shirasassoon) ([#1202](https://github.com/microsoft/fabric-cicd/issues/1202))
+- Detect changed and deleted items whose folder names contain non-ASCII characters in get_changed_items by [Michaelx618](https://github.com/Michaelx618) ([#1213](https://github.com/microsoft/fabric-cicd/issues/1213))
+- Fix Org App Audience publishing failures by publishing them serially by [shirasassoon](https://github.com/shirasassoon) ([#1222](https://github.com/microsoft/fabric-cicd/issues/1222))
+
+### ⚡ Additional Optimizations
+
+- Remove Python 3.9 and 3.10 support; Python 3.11 is the new minimum by [shirasassoon](https://github.com/shirasassoon) ([#1207](https://github.com/microsoft/fabric-cicd/issues/1207))
+
+## [v1.5.0](https://pypi.org/project/fabric-cicd/1.5.0) - December 02, 2026
+
+### 🆕 New Items Support
+
+- Add support for Org App and Org App Audience items by [ayeshurun](https://github.com/ayeshurun) ([#1026](https://github.com/microsoft/fabric-cicd/issues/1026))
+
+### ✨ New Functionality
+
+- Add the `$sqlendpointfqdn` dynamic replacement variable for resolving a SQL Database endpoint FQDN without the server port by [shirasassoon](https://github.com/shirasassoon) ([#1140](https://github.com/microsoft/fabric-cicd/issues/1140))
+- Add the `enable_strict_semantic_model_binding` feature flag to fail the deployment on semantic model binding errors by [arhx91](https://github.com/arhx91) ([#1157](https://github.com/microsoft/fabric-cicd/issues/1157))
+- Add opt-in Warehouse SQL project deployment while preserving shell-only publishing by default by [shirasassoon](https://github.com/shirasassoon) ([#961](https://github.com/microsoft/fabric-cicd/issues/961))
+- Add the `EXTRA_HEADERS` constant to send custom HTTP headers on every Fabric API request by [yaronpri](https://github.com/yaronpri) ([#1186](https://github.com/microsoft/fabric-cicd/issues/1186))
+
+### 🔧 Bug Fix
+
+- Add a feature flag to allow data purging during Semantic Model updates by [shirasassoon](https://github.com/shirasassoon) ([#1035](https://github.com/microsoft/fabric-cicd/issues/1035))
+- Prevent `key_value_replace` from corrupting non-YAML/JSON files by [shirasassoon](https://github.com/shirasassoon) ([#1153](https://github.com/microsoft/fabric-cicd/issues/1153))
+- Prevent false DataPipeline dependency cycles from unrelated GUID-valued fields by [mhatipog](https://github.com/mhatipog) ([#1163](https://github.com/microsoft/fabric-cicd/issues/1163))
+- Reset publish selection filters between consecutive publish calls on a shared FabricWorkspace by [mhatipog](https://github.com/mhatipog) ([#1162](https://github.com/microsoft/fabric-cicd/issues/1162))
+- Keep failed items in PublishError when post_publish_all() also fails by [arhx91](https://github.com/arhx91) ([#1174](https://github.com/microsoft/fabric-cicd/issues/1174))
 
 ## [v1.4.0](https://pypi.org/project/fabric-cicd/1.4.0) - October 07, 2026
 

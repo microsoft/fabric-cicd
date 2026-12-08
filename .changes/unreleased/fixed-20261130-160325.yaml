@@ -1,8 +1,0 @@
-kind: fixed
-body: Fix deployment dependency handling between KQL databases and semantic models
-time: 2026-11-30T16:03:25.8257605+02:00
-custom:
-    Author: shirasassoon
-    AuthorLink: https://github.com/shirasassoon
-    Issue: "1202"
-    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1202
