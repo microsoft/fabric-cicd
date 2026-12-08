@@ -1,8 +1,0 @@
-kind: fixed
-body: Detect changed and deleted items whose folder names contain non-ASCII characters in get_changed_items
-time: 2026-12-02T10:29:16.0000000-05:00
-custom:
-    Author: Michaelx618
-    AuthorLink: https://github.com/Michaelx618
-    Issue: "1213"
-    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1213

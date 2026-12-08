@@ -1,8 +1,0 @@
-kind: new-items
-body: Add support for Graph Query Set item
-time: 2026-12-06T15:10:13.0327743+02:00
-custom:
-    Author: shirasassoon
-    AuthorLink: https://github.com/shirasassoon
-    Issue: "1133"
-    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1133
