@@ -1043,6 +1043,125 @@ def test_single_empty_logical_id_validation_message(temp_workspace_dir, patched_
     assert str(platform_file_path) in error_message
 
 
+def create_platform_item(base_path, folder, name, item_type, logical_id):
+    """Create an item folder with a .platform file and a content file."""
+    item_dir = base_path / folder / f"{name}.{item_type}"
+    item_dir.mkdir(parents=True, exist_ok=True)
+    metadata_content = {
+        "metadata": {"type": item_type, "displayName": name},
+        "config": {"logicalId": logical_id},
+    }
+    with (item_dir / ".platform").open("w", encoding="utf-8") as f:
+        json.dump(metadata_content, f, ensure_ascii=False)
+    with (item_dir / "dummy.txt").open("w", encoding="utf-8") as f:
+        f.write("Dummy file content")
+
+
+@pytest.mark.parametrize(
+    "logical_ids",
+    [
+        ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222"),
+        (constants.DEFAULT_GUID, constants.DEFAULT_GUID),
+    ],
+    ids=["unique_logical_ids", "default_logical_ids"],
+)
+def test_duplicate_item_name_validation(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id, logical_ids):
+    """Test that two items with the same type and name raise a ParsingError naming both folders."""
+    from fabric_cicd._common._exceptions import ParsingError
+
+    create_platform_item(temp_workspace_dir, "sales", "nb_report", "Notebook", logical_ids[0])
+    create_platform_item(temp_workspace_dir, "finance", "nb_report", "Notebook", logical_ids[1])
+
+    with pytest.raises(ParsingError) as exc_info:
+        patched_fabric_workspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook"],
+        )
+
+    error_message = str(exc_info.value)
+    assert "Duplicate item 'nb_report.Notebook' found in " in error_message
+    assert "/sales/nb_report.Notebook" in error_message
+    assert "/finance/nb_report.Notebook" in error_message
+
+
+def test_multiple_duplicate_item_names_validation(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):
+    """Test that every duplicate type and name is reported at once."""
+    from fabric_cicd._common._exceptions import ParsingError
+
+    create_platform_item(temp_workspace_dir, "a", "nb_report", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "nb_report", "Notebook", "22222222-2222-2222-2222-222222222222")
+    create_platform_item(temp_workspace_dir, "a", "env_spark", "Environment", "33333333-3333-3333-3333-333333333333")
+    create_platform_item(temp_workspace_dir, "b", "env_spark", "Environment", "44444444-4444-4444-4444-444444444444")
+
+    with pytest.raises(ParsingError) as exc_info:
+        patched_fabric_workspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook", "Environment"],
+        )
+
+    error_message = str(exc_info.value)
+    assert "Duplicate items found:" in error_message
+    assert "'nb_report.Notebook'" in error_message
+    assert "'env_spark.Environment'" in error_message
+
+
+def test_same_item_name_different_type_works_correctly(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """Test that items with the same name and a different type are both loaded."""
+    create_platform_item(temp_workspace_dir, "a", "sales", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "sales", "Environment", "22222222-2222-2222-2222-222222222222")
+
+    workspace = patched_fabric_workspace(
+        workspace_id=valid_workspace_id,
+        repository_directory=str(temp_workspace_dir),
+        item_type_in_scope=["Notebook", "Environment"],
+    )
+
+    assert "sales" in workspace.repository_items["Notebook"]
+    assert "sales" in workspace.repository_items["Environment"]
+
+
+def test_duplicate_item_name_out_of_scope_is_ignored(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):
+    """Test that duplicates in an item type that is not in scope do not fail the repository refresh."""
+    create_platform_item(temp_workspace_dir, "a", "env_spark", "Environment", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "env_spark", "Environment", "22222222-2222-2222-2222-222222222222")
+    create_platform_item(temp_workspace_dir, "a", "nb_report", "Notebook", "33333333-3333-3333-3333-333333333333")
+
+    workspace = patched_fabric_workspace(
+        workspace_id=valid_workspace_id,
+        repository_directory=str(temp_workspace_dir),
+        item_type_in_scope=["Notebook"],
+    )
+
+    assert "nb_report" in workspace.repository_items["Notebook"]
+
+
+def test_duplicate_item_name_reports_only_types_in_scope(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """Test that the error lists duplicates of item types in scope and leaves out the others."""
+    from fabric_cicd._common._exceptions import ParsingError
+
+    create_platform_item(temp_workspace_dir, "a", "nb_report", "Notebook", "11111111-1111-1111-1111-111111111111")
+    create_platform_item(temp_workspace_dir, "b", "nb_report", "Notebook", "22222222-2222-2222-2222-222222222222")
+    create_platform_item(temp_workspace_dir, "a", "env_spark", "Environment", "33333333-3333-3333-3333-333333333333")
+    create_platform_item(temp_workspace_dir, "b", "env_spark", "Environment", "44444444-4444-4444-4444-444444444444")
+
+    with pytest.raises(ParsingError) as exc_info:
+        patched_fabric_workspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["Notebook"],
+        )
+
+    error_message = str(exc_info.value)
+    assert "'nb_report.Notebook'" in error_message
+    assert "env_spark" not in error_message
+
+
 def test_fabric_workspace_with_none_item_types_defaults_to_all(
     temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
 ):
