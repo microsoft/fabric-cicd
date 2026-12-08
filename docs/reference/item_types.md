@@ -124,8 +124,14 @@
 - **Parameterization:**
     - The data source (e.g., Lakehouse) will always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
     - It is recommended to use the supported variables in `find_replace` for dynamic replacement of the source workspace and item IDs.
-- **Initial deployment** requires the target Lakehouse to contain the schema and Delta tables expected by the Graph Model. Creating an empty Lakehouse alongside the Graph Model is not sufficient, even if the Lakehouse item is created successfully. Populate the Lakehouse before deploying the dependent Graph Model.
+- **Initial deployment** requires the target Lakehouse to contain the schema and Delta tables expected by the Graph Model. Creating an empty Lakehouse alongside the Graph Model is not sufficient, even if the Lakehouse item is created successfully. Populate the Lakehouse before deploying the dependent Graph Model. After deployment, open the new Graph Model once in the Fabric portal to initialize its loading infrastructure, then save it and wait for ingestion to complete before querying. See [Manage and refresh graph data](https://learn.microsoft.com/en-us/fabric/graph/manage-data#save-your-graph-model).
 - **Unpublish** is disabled by default. Enable it with the `enable_graphmodel_unpublish` feature flag. Use cautiously: in-scope Graph Models missing from the repository, including automatically created child items, will be deleted.
+
+## Graph Query Set
+
+- **Parameterization:**
+    - Graph Query Sets will always point to the original Graph Model unless the item and workspace IDs in the model reference are parameterized in the `find_replace` section of the `parameter.yml` file, even when both items are in the same workspace. See the [Graph Query Set parameterization example](../how_to/parameterization.md#graph-query-sets).
+- **Initial deployment** may leave query nodes missing from the Graph Query Set editor. To help avoid this, load the referenced Graph Model data before deploying the Graph Query Set. If nodes are missing after deployment, load the model data and manually re-add the nodes in the editor before running the query.
 
 ## KQL Database
 

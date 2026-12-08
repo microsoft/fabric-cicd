@@ -258,6 +258,34 @@ def test_workspace_id_replacement_in_reflex_definition(
     assert rf"\"value\":\"{valid_workspace_id}\"" in result
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "{}",
+        '{\n  "dependencies": [{"FolderObjectId": "00000000-0000-0000-0000-000000000000"}],\n'
+        '  "workspaceId": "00000000-0000-0000-0000-000000000000"\n}\n',
+    ],
+    ids=["empty-definition", "preserve-folder-reference"],
+)
+def test_workspace_id_replacement_in_graph_query_set_definition(
+    patched_fabric_workspace, valid_workspace_id, temp_workspace_dir, content
+):
+    """Preserve FolderObjectId and formatting while replacing ordinary workspace references."""
+    with patch.object(FabricWorkspace, "_refresh_repository_items"):
+        workspace = patched_fabric_workspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["GraphQuerySet"],
+        )
+
+    result = workspace._replace_workspace_ids(content, create_test_item("GraphQuerySet"))
+
+    assert result == content.replace(
+        f'"workspaceId": "{constants.DEFAULT_GUID}"',
+        f'"workspaceId": "{valid_workspace_id}"',
+    )
+
+
 def test_workspace_id_replacement_in_python(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
     """Test that workspace IDs are properly replaced in Python files (like notebook-content.py)."""
     # Python content with workspace ID that should be replaced (as in notebook metadata)

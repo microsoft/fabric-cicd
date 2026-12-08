@@ -59,6 +59,7 @@ class ItemType(str, Enum):
     EVENTHOUSE = "Eventhouse"
     EVENTSTREAM = "Eventstream"
     GRAPH_MODEL = "GraphModel"
+    GRAPH_QUERY_SET = "GraphQuerySet"
     GRAPHQL_API = "GraphQLApi"
     KQL_DASHBOARD = "KQLDashboard"
     KQL_DATABASE = "KQLDatabase"
@@ -119,10 +120,11 @@ SERIAL_ITEM_PUBLISH_ORDER: dict[int, ItemType] = {
     30: ItemType.ML_EXPERIMENT,
     31: ItemType.MAP,
     32: ItemType.GRAPH_MODEL,
-    33: ItemType.APP_BACKEND,
-    34: ItemType.ORG_APP,
-    35: ItemType.ORG_APP_AUDIENCE,
-    36: ItemType.DEPLOYMENT_PLAN,
+    33: ItemType.GRAPH_QUERY_SET,
+    34: ItemType.APP_BACKEND,
+    35: ItemType.ORG_APP,
+    36: ItemType.ORG_APP_AUDIENCE,
+    37: ItemType.DEPLOYMENT_PLAN,
 }
 
 

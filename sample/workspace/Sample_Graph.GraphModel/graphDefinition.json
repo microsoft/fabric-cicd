@@ -2,19 +2,19 @@
   "$schema": "https://developer.microsoft.com/json-schemas/fabric/item/graphIndex/definition/graphDefinition/1.0.0/schema.json",
   "nodeTables": [
     {
-      "nodeTypeAlias": "274edfe1-62a0-4887-8a55-8bca8aaf13ae",
-      "id": "5a921cfe-3747-4ee1-b9f7-e5e3c6a8bbec",
+      "nodeTypeAlias": "9f42b740-2e7d-4b35-8361-438163df1df8",
+      "id": "ad7f0531-63fe-4411-a558-9f4417a7fa4f",
       "dataSourceName": "publicholidays",
       "propertyMappings": [
         {
-          "propertyName": "holidayName",
-          "sourceColumn": "holidayName"
+          "propertyName": "countryOrRegion",
+          "sourceColumn": "countryOrRegion"
         }
       ]
     },
     {
-      "nodeTypeAlias": "b966c4b0-248c-44bb-8a81-92ab494acd01",
-      "id": "7ed04448-045e-46b0-ba11-dd323a97b64b",
+      "nodeTypeAlias": "49d52fa8-1966-4167-a9b2-25bbf83fca61",
+      "id": "9cdb5487-1486-4e0c-b066-595f5384d143",
       "dataSourceName": "publicholidays",
       "propertyMappings": [
         {
@@ -26,14 +26,18 @@
   ],
   "edgeTables": [
     {
-      "edgeTypeAlias": "24650015-a772-4504-af4e-0cae7fa0cba2",
-      "id": "70336d48-4be6-4f14-9bb4-f6da72bbd4ac",
+      "edgeTypeAlias": "9135aa96-3c94-4cc5-94a5-940bef978351",
+      "id": "eda0f0f0-15e1-4797-825d-81b59f0e196a",
       "edgeIdMapping": null,
       "dataSourceName": "publicholidays",
       "sourceNodeKeyColumns": [
-        "holidayName"
+        "countryOrRegion"
       ],
       "propertyMappings": [
+        {
+          "propertyName": "countryOrRegion",
+          "sourceColumn": "countryOrRegion"
+        },
         {
           "propertyName": "holidayName",
           "sourceColumn": "holidayName"

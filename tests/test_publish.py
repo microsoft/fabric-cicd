@@ -1542,6 +1542,173 @@ def test_publish_graph_model_item(mock_endpoint, temp_workspace_dir):
         mock_graph_model_instance.publish_all.assert_called_once()
 
 
+@pytest.mark.parametrize("already_deployed", [False, True], ids=["create", "update"])
+def test_publish_graph_query_set(mock_endpoint, temp_workspace_dir, monkeypatch, already_deployed):
+    """Resolve exported dependencies and parameterized model references without modifying repository files."""
+    temp_workspace_dir = temp_workspace_dir.resolve()
+    monkeypatch.setattr(constants, "FEATURE_FLAG", {FeatureFlag.DISABLE_WORKSPACE_FOLDER_PUBLISH.value})
+    model_logical_id = "11111111-1111-1111-1111-111111111111"
+    model_id = "22222222-2222-2222-2222-222222222222"
+    query_id = "33333333-3333-3333-3333-333333333333"
+    source_model_id = "77777777-7777-4777-8777-777777777777"
+    source_workspace_id = "88888888-8888-4888-8888-888888888888"
+    create_test_item(temp_workspace_dir, None, "TestGraph", ItemType.GRAPH_MODEL.value, model_logical_id)
+    query_dir = create_test_item(
+        temp_workspace_dir,
+        None,
+        "TestQuery",
+        ItemType.GRAPH_QUERY_SET.value,
+        "44444444-4444-4444-4444-444444444444",
+    )
+    (query_dir / "dummy.txt").unlink()
+    query_definition = {
+        "$schema": (
+            "https://developer.microsoft.com/json-schemas/fabric/item/graphQuerySet/definition/1.1.0/schema.json"
+        ),
+        "queries": [],
+        "modelReference": {"itemId": source_model_id, "workspaceId": source_workspace_id},
+    }
+    definition = {
+        "dependencies": [
+            {
+                "ArtifactType": "GraphIndex",
+                "ArtifactObjectId": model_logical_id,
+                "FolderObjectId": constants.DEFAULT_GUID,
+            }
+        ],
+        "indirectDependencies": [],
+        "ArtifactContents": [
+            {"ContentType": 1, "Value": json.dumps(query_definition, separators=(",", ":")), "ContentId": None}
+        ],
+        "ConfigurationCategories": [],
+    }
+    definition_path = query_dir / "exportedDefinition.json"
+    original_definition = json.dumps(definition, indent=4) + "\n"
+    definition_path.write_text(original_definition, encoding="utf-8")
+    parameter_path = temp_workspace_dir / "parameter.yml"
+    parameter_path.write_text(
+        yaml.safe_dump({
+            "find_replace": [
+                {
+                    "find_value": source_model_id,
+                    "replace_value": {"PROD": "$items.GraphModel.TestGraph.$id"},
+                    "file_path": f"/{query_dir.name}/exportedDefinition.json",
+                },
+                {
+                    "find_value": source_workspace_id,
+                    "replace_value": {"PROD": "$workspace.$id"},
+                    "file_path": f"/{query_dir.name}/exportedDefinition.json",
+                },
+            ]
+        }),
+        encoding="utf-8",
+    )
+    repository_files = {
+        path.relative_to(temp_workspace_dir): path.read_bytes()
+        for path in temp_workspace_dir.rglob("*")
+        if path.is_file()
+    }
+    items = [
+        {"id": model_id, "type": ItemType.GRAPH_MODEL.value, "displayName": "TestGraph", "description": ""},
+        {"id": query_id, "type": ItemType.GRAPH_QUERY_SET.value, "displayName": "TestQuery", "description": ""},
+    ]
+    deployed_items = list(items) if already_deployed else []
+    publish_requests = []
+    original_invoke = mock_endpoint.invoke.side_effect
+
+    def invoke_with_graph_items(method, url, **kwargs):
+        if method == "GET" and url.endswith("/items"):
+            return {"body": {"value": list(deployed_items)}}
+        if method == "POST" and (url.endswith("/items") or "/updateDefinition" in url):
+            item = items[len(publish_requests)]
+            publish_requests.append((url, kwargs["body"]))
+            if not already_deployed:
+                deployed_items.append(item)
+            return {"body": {"id": item["id"]}}
+        return original_invoke(method, url, **kwargs)
+
+    mock_endpoint.invoke.side_effect = invoke_with_graph_items
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            environment="PROD",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=[ItemType.GRAPH_QUERY_SET.value, ItemType.GRAPH_MODEL.value],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.publish_all_items(workspace)
+
+    assert len(publish_requests) == 2
+    if already_deployed:
+        assert [url for url, _ in publish_requests] == [
+            f"{workspace.base_api_url}/items/{item_id}/updateDefinition?updateMetadata=True"
+            for item_id in (model_id, query_id)
+        ]
+    else:
+        assert [body["type"] for _, body in publish_requests] == [
+            ItemType.GRAPH_MODEL.value,
+            ItemType.GRAPH_QUERY_SET.value,
+        ]
+    parts = {part["path"]: part for part in publish_requests[1][1]["definition"]["parts"]}
+    assert set(parts) == {".platform", "exportedDefinition.json"}
+    published_text = base64.b64decode(parts["exportedDefinition.json"]["payload"]).decode("utf-8")
+    published_definition = json.loads(published_text)
+    published_query_definition = json.loads(published_definition["ArtifactContents"][0]["Value"])
+    assert published_query_definition["modelReference"] == {
+        "itemId": model_id,
+        "workspaceId": workspace.workspace_id,
+    }
+    assert published_definition["dependencies"] == [
+        {"ArtifactType": "GraphIndex", "ArtifactObjectId": model_id, "FolderObjectId": constants.DEFAULT_GUID}
+    ]
+    assert published_text == (
+        original_definition.replace(model_logical_id, model_id)
+        .replace(source_model_id, model_id)
+        .replace(source_workspace_id, workspace.workspace_id)
+    )
+    assert {
+        path.relative_to(temp_workspace_dir): path.read_bytes()
+        for path in temp_workspace_dir.rglob("*")
+        if path.is_file()
+    } == repository_files
+
+
+@pytest.mark.parametrize("delete_model", [False, True])
+def test_unpublish_graph_query_set_before_graph_model(mock_endpoint, temp_workspace_dir, monkeypatch, delete_model):
+    """Query Sets need no deletion flag and are removed before any selected orphan Graph Model."""
+    flags = {FeatureFlag.DISABLE_WORKSPACE_FOLDER_PUBLISH.value}
+    if delete_model:
+        flags.add(FeatureFlag.ENABLE_GRAPHMODEL_UNPUBLISH.value)
+    monkeypatch.setattr(constants, "FEATURE_FLAG", flags)
+    deployed_items = {
+        ItemType.GRAPH_MODEL.value: {"TestGraph": MagicMock(guid="11111111-1111-1111-1111-111111111111")},
+        ItemType.GRAPH_QUERY_SET.value: {"TestQuery": MagicMock(guid="22222222-2222-2222-2222-222222222222")},
+    }
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", deployed_items)
+        ),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+        patch.object(FabricWorkspace, "_unpublish_folders"),
+        patch.object(FabricWorkspace, "_unpublish_item") as unpublish,
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=[ItemType.GRAPH_MODEL.value, ItemType.GRAPH_QUERY_SET.value],
+            token_credential=DummyTokenCredential(),
+        )
+        publish.unpublish_all_orphan_items(workspace)
+
+    expected = [("TestQuery", ItemType.GRAPH_QUERY_SET.value)]
+    if delete_model:
+        expected.append(("TestGraph", ItemType.GRAPH_MODEL.value))
+    assert [(call.kwargs["item_name"], call.kwargs["item_type"]) for call in unpublish.call_args_list] == expected
+
+
 def test_publish_data_build_tool_job_item(mock_endpoint, temp_workspace_dir):
     """Test that publish_all_items publishes DataBuildToolJob items when present in repository."""
     create_test_item(temp_workspace_dir, None, "TestDbtJob", "DataBuildToolJob", "test-dbt-job-id")
