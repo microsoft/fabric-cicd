@@ -20,7 +20,7 @@ append_feature_flag("<specific_flag>")
 | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------ |
 | `enable_bulk_publish`                     | Deploy all items in a single API call instead of one at a time (uses the bulk import beta API)                                                                    | ☑️           |
 | `enable_shortcut_publish`                 | Deploy shortcuts with the Lakehouse                                                                                                                               |              |
-| `enable_lakehouse_definition_publish`     | Opt in to full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions                                                  |              |
+| `enable_lakehouse_definition_publish`     | Opt in to full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions                                                 |              |
 | `enable_warehouse_definition_publish`     | Opt in to Warehouse SQL project deployment, including schema, shared queries, and pre/post-deployment scripts                                                     |
 | `enable_sqldatabase_definition_publish`   | Opt in to SQL Database SQL project deployment, including schema, shared queries, and project-designated pre/post-deployment scripts                               |              |
 | `continue_on_shortcut_failure`            | Allow deployment to continue even when shortcuts fail to publish                                                                                                  |              |
@@ -237,13 +237,11 @@ To execute a deployment plan during publishing, specify the exact display name o
 
 Bulk publish will automatically fall back to standard publish mode when any of the following conditions are detected. A warning is logged when this occurs.
 
-- **Unsupported item types in scope**: Deployment falls back to standard publish if `item_type_in_scope` includes a type listed in `BULK_UNSUPPORTED_ITEM_TYPES`. Warehouse and DBT Job types are also treated as unsupported when any selected Warehouse requires shell-only publishing, because DBT jobs are tightly coupled to Warehouses. See [Warehouse](../reference/item_types.md#warehouse) for details. Additional types may be added to the unsupported list over time.
-
-    Selected SQL Databases always cause fallback to standard publishing, whether `enable_sqldatabase_definition_publish` is enabled or not. This preserves shell-only defaults and the explicit `sqlproj` format when opted in. SQL Databases excluded by item or folder filters do not force fallback.
-
-    **Default scope:** Omitting `item_type_in_scope` includes all supported item types but does not, by itself, trigger fallback. Bulk eligibility still depends on the selected items and the fallback conditions described here.
+- **Unsupported item types:** Deployment falls back if `item_type_in_scope` explicitly includes a type listed in `BULK_UNSUPPORTED_ITEM_TYPES`. SQL Databases and Warehouses selected for publishing also trigger fallback when they require shell-only publishing; items excluded by publish filters do not trigger this check. A selected shell-only Warehouse also marks DBT Job types as unsupported. See [SQL Database](../reference/item_types.md#sql-database) and [Warehouse](../reference/item_types.md#warehouse) for definition publishing requirements.
 
 - **Unfiltered current-workspace `$items.*` replace values**: A current-workspace `$items.*` `replace_value` with no `item_type`, `item_name`, or `file_path` parameter filter forces fallback, since its dependency scope cannot be narrowed. Add a filter to each such entry to stay on the bulk path. All other dynamic replacement variables — `$workspace.*`, cross-workspace `$items.*`, and dynamic `find_value`s — are fully supported in bulk mode (see [Dynamic Replacement Variable Support](#dynamic-replacement-variable-support)).
+
+**Default scope:** Omitting `item_type_in_scope` includes all supported item types but does not itself trigger fallback. The selected items and conditions above still determine whether bulk publishing can be used.
 
 Check your deployment logs for the message `"Falling back to standard deployment..."` to confirm whether bulk publish was actually used.
 

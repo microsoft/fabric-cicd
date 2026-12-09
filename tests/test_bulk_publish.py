@@ -345,17 +345,19 @@ class TestBulkPublishFallback:
     """Tests for conditions that cause fallback to standard publishing."""
 
     @pytest.mark.parametrize("definition_enabled", [False, True])
+    @pytest.mark.parametrize("has_sql_project", [False, True])
     @pytest.mark.parametrize("deployed", [False, True])
-    def test_sqldatabase_always_uses_standard_publish(
-        self, mock_endpoint, temp_workspace_dir, definition_enabled, deployed
+    def test_sqldatabase_bulk_requires_enabled_sql_project(
+        self, mock_endpoint, temp_workspace_dir, definition_enabled, has_sql_project, deployed
     ):
-        """Bulk cannot bypass SQL opt-in or lose the explicit sqlproj format."""
+        """Only opted-in SQL projects use bulk; shell-only items use standard publishing."""
         if definition_enabled:
             constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
         item_dir = create_test_item_dir(
-            temp_workspace_dir, "Databases", "TestSQLDatabase", "SQLDatabase", constants.DEFAULT_GUID
+            temp_workspace_dir, "Databases", "TestSQLDatabase", "SQLDatabase", VALID_WORKSPACE_ID
         )
-        (item_dir / "sqldb.sqlproj").write_text("<Project />", encoding="utf-8")
+        if has_sql_project:
+            (item_dir / "sqldb.sqlproj").write_text("<Project />", encoding="utf-8")
         bodies = capture_bulk_bodies(mock_endpoint)
         with patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=["SQLDatabase"]) as workspace:
             workspace._refresh_repository_items()
@@ -365,7 +367,14 @@ class TestBulkPublishFallback:
             with patch.object(workspace, "_refresh_repository_items"):
                 publish.publish_all_items(workspace)
 
-            assert workspace.bulk_publish_enabled is False
+            expected_bulk = definition_enabled and has_sql_project
+            assert workspace.bulk_publish_enabled is expected_bulk
+            if expected_bulk:
+                assert len(bodies) == 1
+                assert get_bulk_part_names(bodies[0]) == {"TestSQLDatabase"}
+                assert any(part["path"].endswith("/sqldb.sqlproj") for part in bodies[0]["definitionParts"])
+                return
+
             assert bodies == []
             item_calls = [
                 call.kwargs
@@ -374,12 +383,8 @@ class TestBulkPublishFallback:
             ]
             assert len(item_calls) == 1
             request = item_calls[0]
-            assert request["method"] == ("PATCH" if deployed and not definition_enabled else "POST")
-            if definition_enabled:
-                assert request["body"]["definition"]["format"] == "sqlproj"
-                assert "sqldb.sqlproj" in {part["path"] for part in request["body"]["definition"]["parts"]}
-            else:
-                assert "definition" not in request["body"]
+            assert request["method"] == ("PATCH" if deployed else "POST")
+            assert "definition" not in request["body"]
             if not deployed:
                 assert request["body"]["folderId"] == "mock-folder-id"
 

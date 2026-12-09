@@ -22,8 +22,7 @@ class SQLDatabasePublisher(ItemPublisher):
     def publish_one(self, item_name: str, item: Item) -> None:
         """Publish a SQL Database shell, or its SQL project when explicitly enabled."""
         definition_enabled = FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value in constants.FEATURE_FLAG
-        has_sql_project = any(file.file_path.suffix.lower() == ".sqlproj" for file in item.item_files)
-        shell_only = not definition_enabled or not has_sql_project
+        shell_only = self._requires_shell_only_publish(item)
         creation_payload = next(
             (
                 json.loads(file.contents)["metadata"].get("creationPayload")
@@ -50,3 +49,10 @@ class SQLDatabasePublisher(ItemPublisher):
             return
 
         logger.info(f"{constants.INDENT}Published SQLDatabase '{item_name}'")
+
+    @staticmethod
+    def _requires_shell_only_publish(item: Item) -> bool:
+        """Return whether the SQL Database cannot use definition publishing."""
+        definition_enabled = FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value in constants.FEATURE_FLAG
+        has_sql_project = any(file.file_path.suffix.lower() == ".sqlproj" for file in item.item_files)
+        return not definition_enabled or not has_sql_project
