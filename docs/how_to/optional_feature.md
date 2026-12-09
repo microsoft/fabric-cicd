@@ -22,6 +22,7 @@ append_feature_flag("<specific_flag>")
 | `enable_shortcut_publish`                 | Deploy shortcuts with the Lakehouse                                                                                                                               |              |
 | `enable_lakehouse_definition_publish`     | Opt in to full Lakehouse definition deployment in standard publishing; bulk publishing always deploys definitions                                                  |              |
 | `enable_warehouse_definition_publish`     | Opt in to Warehouse SQL project deployment, including schema, shared queries, and pre/post-deployment scripts                                                     |
+| `enable_sqldatabase_definition_publish`   | Opt in to SQL Database SQL project deployment, including schema, shared queries, and project-designated pre/post-deployment scripts                               |              |
 | `continue_on_shortcut_failure`            | Allow deployment to continue even when shortcuts fail to publish                                                                                                  |              |
 | `enable_purge_data`                       | Allow existing data to be purged from all Semantic Models in a deployment batch when their updated definitions require it; the models must be refreshed afterward |              |
 | `enable_strict_semantic_model_binding`    | If a `semantic_model_binding` connection cannot be bound, fail the deployment instead of only logging the failure                                                 |              |
@@ -237,6 +238,8 @@ To execute a deployment plan during publishing, specify the exact display name o
 Bulk publish will automatically fall back to standard publish mode when any of the following conditions are detected. A warning is logged when this occurs.
 
 - **Unsupported item types in scope**: Deployment falls back to standard publish if `item_type_in_scope` includes a type listed in `BULK_UNSUPPORTED_ITEM_TYPES`. Warehouse and DBT Job types are also treated as unsupported when any selected Warehouse requires shell-only publishing, because DBT jobs are tightly coupled to Warehouses. See [Warehouse](../reference/item_types.md#warehouse) for details. Additional types may be added to the unsupported list over time.
+
+    Selected SQL Databases always cause fallback to standard publishing, whether `enable_sqldatabase_definition_publish` is enabled or not. This preserves shell-only defaults and the explicit `sqlproj` format when opted in. SQL Databases excluded by item or folder filters do not force fallback.
 
     **Default scope:** Omitting `item_type_in_scope` includes all supported item types but does not, by itself, trigger fallback. Bulk eligibility still depends on the selected items and the fallback conditions described here.
 

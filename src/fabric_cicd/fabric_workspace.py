@@ -833,10 +833,7 @@ class FabricWorkspace:
         # Only shell deployment, no definition support (item_type can be overridden via kwargs)
         shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
 
-        if kwargs.get("creation_payload"):
-            creation_payload = {"creationPayload": kwargs["creation_payload"]}
-            combined_body = {**metadata_body, **creation_payload}
-        elif shell_only_publish:
+        if shell_only_publish:
             combined_body = metadata_body
         else:
             item_payload = []
@@ -866,6 +863,8 @@ class FabricWorkspace:
         is_deployed = bool(item_guid)
 
         if not is_deployed:
+            if kwargs.get("creation_payload"):
+                combined_body["creationPayload"] = kwargs["creation_payload"]
             combined_body = {**combined_body, **{"folderId": item.folder_id}}
 
             # Create a new item if it does not exist

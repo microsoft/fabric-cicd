@@ -256,8 +256,13 @@
 ## SQL Database
 
 - **Parameterization:**
-    - The `find_replace` section in the `parameter.yml` file is not applied.
-- **SQL Database content is not deployed.** Only the item shell is deployed. The SQL database schema (DDL) must be deployed separately using a DACPAC or other tools such as dbt.
+    - The `find_replace` section in the `parameter.yml` file is applied only when publishing the full SQL project definition.
+- **Deployment:**
+    - **Publishing:** Shell-only publishing deploys metadata only and is the default. Enable `enable_sqldatabase_definition_publish` to deploy the schema, shared queries, and project-designated pre/post-deployment scripts from a Git-exported **SQL project**. Items without a `.sqlproj` file remain shell-only and log a warning when opted in.
+    - **SQL projects:** The exported paths and project configuration are sent using the `sqlproj` definition format. Fabric validates, builds, and deploys the project; no local .NET or SqlPackage installation is required, and scripts are not executed separately. Service failures fail the deployment rather than falling back to shell-only publishing. See [SQL database definition](https://learn.microsoft.com/en-us/rest/api/fabric/articles/item-management/definitions/sql-database-definition).
+    - **Creation settings:** `metadata.creationPayload` in `.platform`, when present, is sent on creation, including alongside a full definition. Fabric validates the combination. It is not sent on definition updates.
+    - **Scope:** SQL project deployment is not row-data replication and does not deploy all database settings.
+    - **Bulk publishing:** Selected SQL Databases cause automatic fallback to standard publishing, preserving the opt-in and explicit definition format.
 - **Unpublish** is disabled by default, enable with feature flag `enable_sqldatabase_unpublish`.
 
 ## User Data Function

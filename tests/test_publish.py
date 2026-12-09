@@ -30,6 +30,7 @@ from fabric_cicd._items._notebook import NotebookPublisher
 from fabric_cicd._items._orgapp import OrgAppPublisher
 from fabric_cicd._items._orgappaudience import OrgAppAudiencePublisher
 from fabric_cicd._items._paginatedreport import PaginatedReportPublisher
+from fabric_cicd._items._sqldatabase import SQLDatabasePublisher
 from fabric_cicd._items._warehouse import WarehousePublisher
 from fabric_cicd.constants import API_FORMAT_MAPPING, FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
@@ -854,6 +855,195 @@ def test_mirrored_azure_databricks_catalog_propagates_api_failure(mirrored_datab
     assert exc_info.value.errors[0][0] == "TestCatalog"
     assert str(exc_info.value.errors[0][1]) == "Catalog creation failed"
     assert workspace.repository_items[ItemType.MIRRORED_AZURE_DATABRICKS_CATALOG.value]["TestCatalog"].guid == ""
+
+
+@pytest.fixture
+def sqldatabase_workspace(mock_endpoint, temp_workspace_dir, monkeypatch):
+    """Create a Git-exported SQL Database project with mocked Fabric APIs."""
+    monkeypatch.setattr(
+        constants,
+        "FEATURE_FLAG",
+        constants.FEATURE_FLAG
+        - {FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value, FeatureFlag.ENABLE_BULK_PUBLISH.value},
+    )
+    item_dir = create_test_item(
+        temp_workspace_dir, None, "TestSQLDatabase", "SQLDatabase", "11111111-1111-1111-1111-111111111111"
+    )
+    files = {
+        "sqldb.sqlproj": (
+            '<Project Sdk="Microsoft.Build.Sql/2.3.0"><ItemGroup>'
+            '<Build Remove=".sharedqueries/**/*.sql" /><Build Remove="Scripts/**/*.sql" />'
+            '<PreDeploy Include="Scripts/Before.sql" /><PostDeploy Include="Scripts/After.sql" />'
+            "</ItemGroup></Project>"
+        ),
+        "dbo/Tables/Table1.sql": "CREATE TABLE dbo.Table1 (Id int);",
+        ".sharedqueries/query.sql": "SELECT * FROM dbo.Table1;",
+        "Scripts/Before.sql": "PRINT 'Before deployment';",
+        "Scripts/After.sql": "PRINT 'After deployment';",
+        ".gitignore": "bin/\nobj/\n",
+        "dbo/.gitignore": "local.sql\n",
+        "dbo/Tables/.gitignore.sql": "-- SQL asset",
+    }
+    for relative_path, contents in files.items():
+        file_path = item_dir / relative_path
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_text(contents, encoding="utf-8")
+    with (
+        patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint),
+        patch.object(FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", {})),
+        patch.object(
+            FabricWorkspace, "_refresh_deployed_folders", new=lambda self: setattr(self, "deployed_folders", {})
+        ),
+    ):
+        workspace = FabricWorkspace(
+            workspace_id="12345678-1234-5678-abcd-1234567890ab",
+            repository_directory=str(temp_workspace_dir),
+            item_type_in_scope=["SQLDatabase"],
+            token_credential=DummyTokenCredential(),
+        )
+        workspace._refresh_repository_items()
+        mock_endpoint.invoke.reset_mock()
+        yield workspace
+
+
+@pytest.mark.parametrize("deployed", [False, True])
+@pytest.mark.parametrize(
+    ("definition_enabled", "definition_type"),
+    [(False, "sqlproj"), (True, "platform_only"), (True, "dacpac")],
+)
+def test_sqldatabase_shell_only_publish(
+    sqldatabase_workspace, mock_endpoint, caplog, deployed, definition_enabled, definition_type
+):
+    """Default and project-less deployments remain metadata-only without parameter replacement."""
+    workspace = sqldatabase_workspace
+    item = workspace.repository_items["SQLDatabase"]["TestSQLDatabase"]
+    if definition_enabled:
+        append_feature_flag(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
+    if definition_type != "sqlproj":
+        item.item_files = [file for file in item.item_files if file.relative_path == ".platform"]
+        if definition_type == "dacpac":
+            (item.path / "sqldb.dacpac").write_bytes(b"dacpac")
+            item.collect_item_files()
+            item.item_files = [file for file in item.item_files if file.file_path.suffix.lower() != ".sqlproj"]
+    platform = next(file for file in item.item_files if file.relative_path == ".platform")
+    metadata = json.loads(platform.contents)
+    creation_payload = {"creationMode": "New", "collation": "Latin1_General_100_BIN2_UTF8"}
+    metadata["metadata"]["creationPayload"] = creation_payload
+    platform.contents = json.dumps(metadata)
+    if deployed:
+        item.guid = "22222222-2222-2222-2222-222222222222"
+    with patch.object(workspace, "_replace_parameters") as parameters:
+        SQLDatabasePublisher(workspace).publish_one(item.name, item)
+
+    mock_endpoint.invoke.assert_called_once()
+    request = mock_endpoint.invoke.call_args.kwargs
+    assert request["method"] == ("PATCH" if deployed else "POST")
+    assert request["url"].endswith(f"/items/{item.guid}" if deployed else "/items")
+    assert request["body"]["displayName"] == item.name
+    assert "definition" not in request["body"]
+    if not deployed:
+        assert request["body"]["creationPayload"] == creation_payload
+    else:
+        assert "creationPayload" not in request["body"]
+    parameters.assert_not_called()
+    assert ("no SQL project is present" in caplog.text) is definition_enabled
+
+
+@pytest.mark.parametrize("deployed", [False, True])
+@pytest.mark.parametrize("creation_payload", [None, {}, {"creationMode": "New", "backupRetentionDays": 7}])
+@pytest.mark.parametrize("project_name", ["sqldb.sqlproj", "sqldb.SQLPROJ"])
+def test_sqldatabase_publishes_sql_project_definition(
+    sqldatabase_workspace, mock_endpoint, deployed, creation_payload, project_name
+):
+    """Create/update preserves project paths and scripts and uses standard parameterization."""
+    append_feature_flag(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
+    workspace = sqldatabase_workspace
+    item = workspace.repository_items["SQLDatabase"]["TestSQLDatabase"]
+    project = next(file for file in item.item_files if file.relative_path == "sqldb.sqlproj")
+    if project_name != project.name:
+        project.file_path.rename(item.path / project_name)
+        item.collect_item_files()
+        project = next(file for file in item.item_files if file.name == project_name)
+    platform = next(file for file in item.item_files if file.relative_path == ".platform")
+    metadata = json.loads(platform.contents)
+    metadata["metadata"]["creationPayload"] = creation_payload
+    platform.contents = json.dumps(metadata)
+    original_project = project.contents
+    if deployed:
+        item.guid = "22222222-2222-2222-2222-222222222222"
+    with (
+        patch.object(workspace, "_refresh_repository_items"),
+        patch.object(
+            workspace, "_replace_parameters", side_effect=lambda file, _item: file.contents.replace("Table1", "Table2")
+        ),
+    ):
+        publish.publish_all_items(workspace)
+
+    item_calls = [
+        call.kwargs for call in mock_endpoint.invoke.call_args_list if call.kwargs.get("method") in {"POST", "PATCH"}
+    ]
+    assert len(item_calls) == 1
+    request = item_calls[0]
+    assert request["method"] == "POST"
+    if deployed:
+        assert request["url"].endswith(f"/items/{item.guid}/updateDefinition?updateMetadata=True")
+        assert set(request["body"]) == {"definition"}
+    else:
+        assert request["url"].endswith("/items")
+        assert request["body"]["displayName"] == item.name
+        assert request["body"]["description"] == item.description
+        assert item.guid == "mock-item-id"
+        assert request["body"].get("creationPayload") == (creation_payload or None)
+    definition = request["body"]["definition"]
+    assert definition["format"] == "sqlproj"
+    assert all(part["payloadType"] == "InlineBase64" for part in definition["parts"])
+    parts = {part["path"]: base64.b64decode(part["payload"]).decode() for part in definition["parts"]}
+    assert set(parts) == {
+        ".platform",
+        "dummy.txt",
+        project_name,
+        "dbo/Tables/Table1.sql",
+        "dbo/Tables/.gitignore.sql",
+        ".sharedqueries/query.sql",
+        "Scripts/Before.sql",
+        "Scripts/After.sql",
+    }
+    assert parts[project_name] == original_project
+    assert parts["dbo/Tables/Table1.sql"] == "CREATE TABLE dbo.Table2 (Id int);"
+    assert parts["dbo/Tables/.gitignore.sql"] == "-- SQL asset"
+    assert parts[".sharedqueries/query.sql"] == "SELECT * FROM dbo.Table2;"
+    assert parts["Scripts/Before.sql"] == "PRINT 'Before deployment';"
+    assert parts["Scripts/After.sql"] == "PRINT 'After deployment';"
+
+
+@pytest.mark.parametrize("deployed", [False, True])
+@pytest.mark.parametrize(("project_count", "project_contents"), [(1, None), (1, "<invalid"), (2, "<invalid")])
+def test_sqldatabase_definition_failure_is_propagated(
+    sqldatabase_workspace, mock_endpoint, caplog, deployed, project_count, project_contents
+):
+    """Fabric validates projects, and service failures never retry as a successful shell publish."""
+    append_feature_flag(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
+    workspace = sqldatabase_workspace
+    item = workspace.repository_items["SQLDatabase"]["TestSQLDatabase"]
+    if deployed:
+        item.guid = "22222222-2222-2222-2222-222222222222"
+    project = next(file for file in item.item_files if file.relative_path == "sqldb.sqlproj")
+    if project_contents is not None:
+        project.contents = project_contents
+    item.item_files = [file for file in item.item_files if file is not project] + [project] * project_count
+    api_error = RuntimeError("SQL project deployment failed")
+    mock_endpoint.invoke.side_effect = api_error
+    with pytest.raises(PublishError) as exc_info:
+        SQLDatabasePublisher(workspace).publish_all()
+
+    assert exc_info.value.errors == [(item.name, api_error)]
+    mock_endpoint.invoke.assert_called_once()
+    definition = mock_endpoint.invoke.call_args.kwargs["body"]["definition"]
+    assert definition["format"] == "sqlproj"
+    assert sum(part["path"] == "sqldb.sqlproj" for part in definition["parts"]) == project_count
+    assert f"Published SQLDatabase '{item.name}'" not in caplog.text
+    if not deployed:
+        assert item.guid == ""
 
 
 @pytest.fixture
