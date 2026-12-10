@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 
 from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError
+from fabric_cicd._items._sqldatabase import SQLDatabasePublisher
 from fabric_cicd._items._warehouse import WarehousePublisher
 from fabric_cicd._parameter._utils import (
     ParsedDynamicVariable,
@@ -34,6 +35,15 @@ def get_bulk_publish_fallback_reasons(fabric_workspace_obj: "FabricWorkspace") -
     """Return bulk fallback reasons after repository discovery and selection setup."""
     reasons = []
     unsupported_types = set(constants.BULK_UNSUPPORTED_ITEM_TYPES)
+
+    if ItemType.SQL_DATABASE.value in fabric_workspace_obj.item_type_in_scope:
+        sql_publisher = SQLDatabasePublisher(fabric_workspace_obj)
+        for item_name, item in sql_publisher.get_items_to_publish().items():
+            if fabric_workspace_obj._apply_publish_filters(item, item_name, sql_publisher.item_type):
+                continue
+            if sql_publisher._requires_shell_only_publish(item):
+                unsupported_types.add(ItemType.SQL_DATABASE.value)
+                break
 
     # Check for Warehouse items that require shell-only publishing (incompatible with bulk publish)
     if ItemType.WAREHOUSE.value in fabric_workspace_obj.item_type_in_scope:

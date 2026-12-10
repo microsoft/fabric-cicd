@@ -141,6 +141,8 @@ class FeatureFlag(str, Enum):
     """Set to enable deployment of native Warehouse SQL project definitions."""
     ENABLE_SQLDATABASE_UNPUBLISH = "enable_sqldatabase_unpublish"
     """Set to enable the deletion of SQL Databases."""
+    ENABLE_SQLDATABASE_DEFINITION_PUBLISH = "enable_sqldatabase_definition_publish"
+    """Set to enable deployment of native SQL Database SQL project definitions."""
     ENABLE_EVENTHOUSE_UNPUBLISH = "enable_eventhouse_unpublish"
     """Set to enable the deletion of Eventhouses."""
     ENABLE_KQLDATABASE_UNPUBLISH = "enable_kqldatabase_unpublish"
@@ -272,11 +274,13 @@ EXCLUDE_PATH_REGEX_MAPPING = {
     ItemType.EVENTHOUSE.value: r".*\.children[/\\].*",
     ItemType.ORG_APP.value: r".*\.children[/\\].*",
     ItemType.WAREHOUSE.value: r"(?:.*[/\\])?\.gitignore$",
+    ItemType.SQL_DATABASE.value: r"(?:.*[/\\])?\.gitignore$",
 }
 
 # API Format Mapping for item types that require specific API formats
 API_FORMAT_MAPPING = {
     ItemType.WAREHOUSE.value: "sqlproj",
+    ItemType.SQL_DATABASE.value: "sqlproj",
     ItemType.SPARK_JOB_DEFINITION.value: "SparkJobDefinitionV2",
     ItemType.NOTEBOOK.value: "ipynb",
 }
