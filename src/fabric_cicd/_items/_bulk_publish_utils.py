@@ -36,6 +36,7 @@ def get_bulk_publish_fallback_reasons(fabric_workspace_obj: "FabricWorkspace") -
     reasons = []
     unsupported_types = set(constants.BULK_UNSUPPORTED_ITEM_TYPES)
 
+    # Check for SQL Database items that require shell-only publishing (incompatible with bulk publish)
     if ItemType.SQL_DATABASE.value in fabric_workspace_obj.item_type_in_scope:
         sql_publisher = SQLDatabasePublisher(fabric_workspace_obj)
         for item_name, item in sql_publisher.get_items_to_publish().items():
