@@ -747,7 +747,7 @@ class FabricWorkspace:
             ),
             raw_file,
         )
-        # Replace groupId references to the default workspace ID GUID (all zeros) only in data pipelines.
+        # Replace groupId references to the default workspace ID GUID (all zeros) only in Data Pipelines
         if item_obj.type == ItemType.DATA_PIPELINE.value:
             raw_file = re.sub(
                 constants.DATAPIPELINE_GROUP_ID_REFERENCE_REGEX,
