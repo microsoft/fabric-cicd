@@ -236,6 +236,7 @@ def test_workspace_id_replacement_in_json(patched_fabric_workspace, valid_worksp
 
 @pytest.fixture
 def semantic_refresh_pipeline(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):
+    """Create a pipeline and deployed semantic model for refresh rebinding tests."""
     workspace = patched_fabric_workspace(valid_workspace_id, str(temp_workspace_dir))
     pipeline_dir = temp_workspace_dir / "Refresh.DataPipeline"
     pipeline_dir.mkdir()
@@ -315,6 +316,7 @@ def test_publish_semantic_refresh_rebinds_workspace_and_model(semantic_refresh_p
 
 
 def test_publish_semantic_refresh_preserves_other_references(semantic_refresh_pipeline):
+    """Test that explicit group IDs, expressions, and unrelated default GUIDs remain unchanged."""
     workspace, pipeline, definition = semantic_refresh_pipeline
     refresh = definition["properties"]["activities"][0]
     activities = []
@@ -346,6 +348,7 @@ def test_publish_semantic_refresh_preserves_other_references(semantic_refresh_pi
 
 @pytest.mark.parametrize("item_type", ["DataPipeline", "Notebook", "SemanticModel", "Reflex"])
 def test_group_id_workspace_replacement_is_scoped_to_datapipelines(semantic_refresh_pipeline, item_type):
+    """Test that only DataPipeline group IDs change while existing workspace replacement is preserved."""
     workspace, _pipeline, _definition = semantic_refresh_pipeline
     content = {
         "groupId": constants.DEFAULT_GUID,
@@ -366,6 +369,7 @@ def test_group_id_workspace_replacement_is_scoped_to_datapipelines(semantic_refr
 
 
 def test_group_id_workspace_replacement_requires_exact_key(semantic_refresh_pipeline):
+    """Test that groupId matching excludes lookalike keys without changing legacy workspace matching."""
     workspace, pipeline, _definition = semantic_refresh_pipeline
     content = dict.fromkeys(
         ["groupId", "notgroupId", "mygroupId", "my-groupId", "prefix.groupId", " groupId", "notworkspaceId"],
@@ -380,6 +384,7 @@ def test_group_id_workspace_replacement_requires_exact_key(semantic_refresh_pipe
 
 
 def test_bulk_semantic_refresh_preserves_references_for_service_resolution(semantic_refresh_pipeline):
+    """Test that bulk preparation leaves workspace and logical model references for the service."""
     workspace, pipeline, definition = semantic_refresh_pipeline
     parts = workspace._prepare_bulk_item_parts(pipeline, DataPipelinePublisher(workspace))
     published = json.loads(base64.b64decode(parts[0]["payload"]))
