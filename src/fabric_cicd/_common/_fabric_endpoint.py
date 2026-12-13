@@ -20,11 +20,10 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import validate_extra_headers
+from fabric_cicd._common._validate_env_vars import get_cloud_settings, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
-_RESOURCE_URL = "https://api.fabric.microsoft.com/.default"
 _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
@@ -185,8 +184,10 @@ class FabricEndpoint:
         ):
             return self._token
 
+        # Resolved per request so the scope always matches the cloud of the URLs being called
+        token_scope = get_cloud_settings(constants.FABRIC_CLOUD).token_scope
         try:
-            access_token = self.token_credential.get_token(_RESOURCE_URL)
+            access_token = self.token_credential.get_token(token_scope)
             self._token = access_token.token
             self._token_expiry = datetime.datetime.fromtimestamp(access_token.expires_on, tz=datetime.timezone.utc)
             return self._token

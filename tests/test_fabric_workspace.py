@@ -1459,6 +1459,33 @@ def test_base_api_url_kwarg_raises_error(temp_workspace_dir, valid_workspace_id)
         assert "constants.DEFAULT_API_ROOT_URL" in str(exc_info.value)
 
 
+@pytest.mark.parametrize(
+    ("api_root_url", "fabric_api_root_url"),
+    [
+        ("https://api.powerbi.com", "https://highapi.fabric.microsoft.us"),
+        ("https://highapi.fabric.microsoft.us", "https://api.fabric.microsoft.com"),
+    ],
+)
+def test_sovereign_cloud_rejects_mismatched_api_url(
+    monkeypatch, temp_workspace_dir, valid_workspace_id, api_root_url, fabric_api_root_url
+):
+    """Tests a sovereign cloud with a URL from another cloud fails before any token is requested."""
+    from fabric_cicd._common._exceptions import InputError
+
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "gcchigh")
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", api_root_url)
+    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", fabric_api_root_url)
+
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint") as mock_endpoint:
+        with pytest.raises(InputError, match="not a 'gcchigh' cloud host"):
+            FabricWorkspace(
+                workspace_id=valid_workspace_id,
+                repository_directory=str(temp_workspace_dir),
+                token_credential=DummyTokenCredential(),
+            )
+        mock_endpoint.assert_not_called()
+
+
 def test_resolve_workspace_name(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
     """Tests _resolve_workspace_name resolves display name from workspace ID."""
     mock_endpoint = MagicMock()

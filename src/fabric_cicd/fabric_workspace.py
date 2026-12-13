@@ -108,6 +108,7 @@ class FabricWorkspace:
             ...     token_credential=token_credential
             ... )
         """
+        from fabric_cicd._common._validate_env_vars import DEFAULT_CLOUD, validate_api_url
         from fabric_cicd._common._validate_input import (
             validate_environment,
             validate_item_type_in_scope,
@@ -120,12 +121,19 @@ class FabricWorkspace:
         # Validate token_credential. A TokenCredential is required to authenticate API requests
         token_credential = validate_token_credential(token_credential)
 
-        # Initialize endpoint
-        self.endpoint = FabricEndpoint(token_credential=token_credential, host_app=kwargs.get("host_app"))
-
         # Snapshot at construction so subsequent configure_fabric_fqdn calls for a
         # different workspace don't retarget this instance.
         self._api_root_url = constants.DEFAULT_API_ROOT_URL
+
+        # In a sovereign cloud, verify the API URLs belong to that cloud before any token is requested.
+        # URLs set directly on the constants module bypass the import-time validation.
+        if constants.FABRIC_CLOUD != DEFAULT_CLOUD:
+            validate_api_url(self._api_root_url, "DEFAULT_API_ROOT_URL", constants.FABRIC_CLOUD)
+            validate_api_url(constants.FABRIC_API_ROOT_URL, "FABRIC_API_ROOT_URL", constants.FABRIC_CLOUD)
+            logger.info(f"Using Fabric cloud '{constants.FABRIC_CLOUD}' (API: {self._api_root_url})")
+
+        # Initialize endpoint
+        self.endpoint = FabricEndpoint(token_credential=token_credential, host_app=kwargs.get("host_app"))
 
         # Set workspace_id class variable
         if workspace_id:
