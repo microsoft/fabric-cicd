@@ -1,5 +1,5 @@
 kind: fixed
-body: Replace zero groupId workspace references in Data Pipeline definitions during standard publishing
+body: Fix Semantic Model Refresh workspace references in Data Pipelines by replacing the default workspace ID GUID (all zeros) in groupId with the target workspace ID during standard publishing
 time: 2026-12-13T11:50:37+02:00
 custom:
   Issue: "1229"
