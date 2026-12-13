@@ -3,8 +3,6 @@
 
 """Eventstream source recovery in standard publishing and bulk compatibility checks."""
 
-import base64
-import json
 from pathlib import Path
 from threading import Barrier
 from types import MethodType, SimpleNamespace
@@ -15,9 +13,10 @@ from requests import Response
 
 from fabric_cicd import constants, publish_all_items
 from fabric_cicd._common._exceptions import InputError, InvokeError, PublishError
-from fabric_cicd._common._fabric_endpoint import _format_invoke_log, handle_retry
+from fabric_cicd._common._fabric_endpoint import _format_invoke_log
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher
+from fabric_cicd._items._bulk_publish_utils import validate_bulk_eventstream_source_pause
 from fabric_cicd._items._environment import EnvironmentPublisher
 from fabric_cicd._items._eventstream import EventstreamPublisher
 from fabric_cicd.constants import FeatureFlag
@@ -53,13 +52,11 @@ class Deployment:
             getattr(ws, name).side_effect = MethodType(getattr(FabricWorkspace, name), ws)
         ws.endpoint.invoke.side_effect = self.invoke
         self.sources = {}
-        self.defined_sources = {}
         self.transitions = {}
         self.calls = []
         self.pause_errors = {}
         self.resume_errors = {}
         self.accept_pause_on_error = set()
-        self.after_pause = {}
         self.remove_on_publish = set()
         self.publish_error = None
         self.on_pause = None
@@ -77,7 +74,6 @@ class Deployment:
         self.workspace.repository_items.setdefault(item_type, {})[name] = item
         if item_type == "Eventstream" and not new:
             self.sources[item.guid] = sources if sources is not None else [self.source("source")]
-            self.defined_sources[item.guid] = {s["id"] for s in self.sources[item.guid]}
         return item
 
     @staticmethod
@@ -103,17 +99,17 @@ class Deployment:
             return {"body": {"sources": result}}
         if url.endswith(("/pause", "/resume")):
             guid, source_id, action = url.split("/")[-4], url.split("/")[-2], url.split("/")[-1]
-            source = next(s for s in self.sources[guid] if s["id"] == source_id)
+            source = next((s for s in self.sources[guid] if s["id"] == source_id), None)
+            if source is None:
+                error = self.rejection("ItemNotFound")
+                raise error
             if action == "pause":
                 error = self.pause_errors.get(source_id)
                 if error is None or source_id in self.accept_pause_on_error:
-                    source["status"] = "Pausing"
-                    self.transitions[guid, source_id] = [self.after_pause.get(source_id, "Paused")]
+                    source["status"] = "Paused"
                 if self.on_pause is not None:
                     self.on_pause()
             else:
-                # The test service rejects resumes sent before asynchronous pause completion.
-                assert source["status"] == "Paused"
                 error = self.resume_errors.get(source_id)
                 if error is None:
                     source["status"] = "Running"
@@ -126,18 +122,6 @@ class Deployment:
             for guid, sources in self.sources.items():
                 self.sources[guid] = [s for s in sources if s["id"] not in self.remove_on_publish]
             return {"body": {"importItemDefinitionsDetails": []}}
-        if url.endswith("/getDefinition"):
-            guid = url.split("/")[-2]
-            definition = json.dumps({"sources": [{"id": s} for s in self.defined_sources[guid]]})
-            return {
-                "body": {
-                    "definition": {
-                        "parts": [
-                            {"path": "eventstream.json", "payload": base64.b64encode(definition.encode()).decode()}
-                        ]
-                    }
-                }
-            }
         if url.endswith("/items"):
             return {"body": {"id": "created-guid"}}
         if url.endswith("/workspaces/ws"):
@@ -177,7 +161,6 @@ def deployment(monkeypatch, mocker):
         clock.now += delay
 
     fake_time = SimpleNamespace(time=lambda: clock.now, sleep=sleep)
-    mocker.patch("fabric_cicd._items._eventstream.time", fake_time)
     mocker.patch("fabric_cicd._common._fabric_endpoint.time", fake_time)
     return d
 
@@ -253,12 +236,12 @@ def test_filters_precede_all_source_side_effects(deployment, filter_name):
 @pytest.mark.parametrize(
     ("initial", "settled", "pauses"),
     [
-        ("Updating", "Running", 1),
-        ("Resuming", "Running", 1),
+        ("Updating", "Running", 0),
+        ("Resuming", "Running", 0),
         ("Pausing", "Paused", 0),
     ],
 )
-def test_preexisting_transitions_settle_before_publish(deployment, initial, settled, pauses):
+def test_preexisting_transitions_are_not_managed_by_library(deployment, initial, settled, pauses):
     d = deployment
     item = d.add_item(sources=[d.source("source", initial)])
     d.transitions[item.guid, "source"] = [settled]
@@ -266,10 +249,11 @@ def test_preexisting_transitions_settle_before_publish(deployment, initial, sett
     assert len(d.actions("/pause")) == pauses
     assert len(d.actions("/resume")) == pauses
     assert len(d.imports()) == 1
+    assert len(d.actions("/topology")) == 1
 
 
 @pytest.mark.parametrize("stale_status", ["Running", "missing"])
-def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, stale_status):
+def test_successful_pause_does_not_require_topology_confirmation(deployment, stale_status):
     d = deployment
     item = d.add_item()
     stale_returned = False
@@ -287,6 +271,7 @@ def test_accepted_pause_waits_for_paused_despite_stale_topology(deployment, stal
     assert len(d.imports()) == 1
     assert len(d.actions("/resume")) == 1
     assert d.sources[item.guid][0]["status"] == "Running"
+    assert not stale_returned
 
 
 @pytest.mark.parametrize(
@@ -316,7 +301,7 @@ def test_partial_setup_failure_recovers_attempts_including_lost_responses(
     assert not d.imports()
     attempted = ["first"] if failed_source == "first" else ["first", "second"]
     assert [url.split("/")[-2] for url, _ in d.actions("/pause")] == attempted
-    expected_resumes = attempted if accepted else attempted[:-1]
+    expected_resumes = attempted
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == expected_resumes
     statuses = {source["id"]: source["status"] for source in d.sources[item.guid]}
     assert statuses["first"] == ("Paused" if resume_fails else "Running")
@@ -344,7 +329,7 @@ def test_attempt_all_recovery_and_preserve_primary_failure(deployment, publish_f
     assert len(d.imports()) == 1
 
 
-def test_lost_pause_response_recovers_despite_delayed_transition(deployment, caplog):
+def test_lost_pause_response_attempts_recovery_without_polling(deployment, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("delayed"), d.source("unattempted")])
     error = RuntimeError("pause response lost")
@@ -364,18 +349,15 @@ def test_lost_pause_response_recovers_despite_delayed_transition(deployment, cap
     assert not d.imports()
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first", "delayed"]
     assert all(source["status"] == "Running" for source in d.sources[item.guid])
-    assert d.clock.now > 0
+    assert d.clock.now == 0
+    assert len(d.actions("/topology")) == 1
     assert "resume it manually" not in caplog.text
 
 
-@pytest.mark.parametrize("sibling_failure", ["request", "state"])
-def test_accepted_pause_with_delayed_visibility_is_recovered_after_sibling_failure(deployment, sibling_failure, caplog):
+def test_successful_pause_is_recovered_after_sibling_request_failure(deployment, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("delayed"), d.source("sibling")])
-    if sibling_failure == "request":
-        d.pause_errors["sibling"] = d.rejection()
-    else:
-        d.after_pause["sibling"] = "PauseFailed"
+    d.pause_errors["sibling"] = d.rejection()
 
     def delay_pause_visibility():
         if d.actions("/pause")[-1][0].endswith("/delayed/pause"):
@@ -385,12 +367,9 @@ def test_accepted_pause_with_delayed_visibility_is_recovered_after_sibling_failu
     d.on_pause = delay_pause_visibility
     with pytest.raises(PublishError) as caught:
         d.run()
-    if sibling_failure == "request":
-        assert caught.value.errors[0][1] is d.pause_errors["sibling"]
-    else:
-        assert "Failed to pause" in str(caught.value.errors[0][1])
+    assert caught.value.errors[0][1] is d.pause_errors["sibling"]
     assert not d.imports()
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["delayed"]
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["delayed", "sibling"]
     assert d.sources[item.guid][0]["status"] == "Running"
     assert "source 'delayed' failed" not in caplog.text
 
@@ -398,7 +377,7 @@ def test_accepted_pause_with_delayed_visibility_is_recovered_after_sibling_failu
 @pytest.mark.parametrize(
     ("initial", "settled"), [("Updating", "Paused"), ("Resuming", "Paused"), ("Resuming", "Running")]
 )
-def test_recovery_waits_for_temporary_states_to_settle(deployment, initial, settled):
+def test_recovery_delegates_temporary_states_to_resume_api(deployment, initial, settled):
     d = deployment
     item = d.add_item()
 
@@ -411,12 +390,13 @@ def test_recovery_waits_for_temporary_states_to_settle(deployment, initial, sett
 
     d.workspace.endpoint.invoke.side_effect = invoke
     d.run()
-    assert len(d.actions("/resume")) == (1 if settled == "Paused" else 0)
+    assert len(d.actions("/resume")) == 1
     assert d.sources[item.guid][0]["status"] == "Running"
-    assert d.clock.now > 0
+    assert d.clock.now == 0
+    assert len(d.actions("/topology")) == 1
 
 
-def test_definitive_rejection_preserves_error_without_waiting_or_recovery_warning(deployment, caplog):
+def test_pause_rejection_preserves_error_and_attempts_resume(deployment, caplog):
     d = deployment
     d.add_item()
     error = d.rejection()
@@ -425,13 +405,13 @@ def test_definitive_rejection_preserves_error_without_waiting_or_recovery_warnin
         d.run()
     assert caught.value.errors[0][1] is error
     assert d.clock.now == 0
-    assert not d.actions("/resume")
+    assert len(d.actions("/resume")) == 1
     assert not d.imports()
     assert "resume it manually" not in caplog.text
 
 
 @pytest.mark.parametrize("diagnostics", ["other-code", "absent", "malformed"])
-def test_ambiguous_api_errors_remain_uncertain(deployment, monkeypatch, caplog, diagnostics):
+def test_api_error_diagnostics_do_not_control_recovery(deployment, monkeypatch, caplog, diagnostics):
     d = deployment
     d.add_item()
     error = d.rejection("InvalidRequest")
@@ -444,11 +424,12 @@ def test_ambiguous_api_errors_remain_uncertain(deployment, monkeypatch, caplog, 
     with pytest.raises(PublishError) as caught:
         d.run()
     assert caught.value.errors[0][1] is error
-    assert 3 <= d.clock.now < 23
-    assert "resume it manually" in caplog.text
+    assert d.clock.now == 0
+    assert len(d.actions("/resume")) == 1
+    assert "resume it manually" not in caplog.text
 
 
-def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(deployment, monkeypatch, caplog):
+def test_uncertain_pause_remaining_running_is_delegated_to_resume_api(deployment, monkeypatch, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("uncertain")])
     error = RuntimeError("pause response lost")
@@ -459,12 +440,10 @@ def test_uncertain_pause_remaining_running_reports_bounded_recovery_failure(depl
     primary = caught.value.errors[0][1]
     assert primary is error
     assert not d.imports()
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first"]
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first", "uncertain"]
     assert all(source["status"] == "Running" for source in d.sources[item.guid])
-    assert 3 <= d.clock.now < 23
-    assert "Maximum execution duration" in caplog.text
-    assert "source 'uncertain'" in caplog.text
-    assert "resume it manually" in caplog.text
+    assert d.clock.now == 0
+    assert "resume it manually" not in caplog.text
 
 
 def test_publish_failure_recovers_sources_without_retrying(deployment):
@@ -492,8 +471,8 @@ def test_source_types_are_not_filtered_by_the_library(deployment, source_type):
     assert [kwargs["body"] for _, kwargs in d.actions("/resume")] == [{"startType": "WhenLastStopped"}]
 
 
-@pytest.mark.parametrize("definition", ["removed", "replaced", "unchanged", "unreadable"])
-def test_missing_source_requires_successfully_deployed_definition_confirmation(deployment, definition):
+@pytest.mark.parametrize("replaced", [False, True])
+def test_missing_source_resume_error_is_reported_without_definition_inference(deployment, replaced):
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
     d.remove_on_publish.add("source")
@@ -501,36 +480,23 @@ def test_missing_source_requires_successfully_deployed_definition_confirmation(d
 
     def invoke(method, url, **kwargs):
         result = original_invoke(method, url, **kwargs)
-        if "updateDefinition" in url:
-            if definition in {"removed", "replaced"}:
-                d.defined_sources[item.guid].remove("source")
-            if definition == "replaced":
-                d.sources[item.guid].append(d.source("replacement", "Paused"))
-                d.defined_sources[item.guid].add("replacement")
-        if definition == "unreadable" and url.endswith("/getDefinition"):
-            msg = "definition unavailable"
-            raise RuntimeError(msg)
+        if "updateDefinition" in url and replaced:
+            d.sources[item.guid].append(d.source("replacement", "Paused"))
         return result
 
     d.workspace.endpoint.invoke.side_effect = invoke
-    if definition in {"removed", "replaced"}:
+    with pytest.raises(PublishError) as caught:
         d.run()
-    else:
-        with pytest.raises(PublishError) as caught:
-            d.run()
-        recovery_error = caught.value.errors[0][1]
-        assert len(recovery_error.errors) == 1
-        assert "source 'source'" in recovery_error.errors[0][0]
-        assert ("missing" if definition == "unchanged" else "definition unavailable") in str(
-            recovery_error.errors[0][1]
-        )
-    assert len(d.actions("/getDefinition")) == 1
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["sibling"]
-    if definition == "replaced":
+    recovery_error = caught.value.errors[0][1]
+    assert len(recovery_error.errors) == 1
+    assert "ItemNotFound" in str(recovery_error.errors[0][1])
+    assert not d.actions("/getDefinition")
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["source", "sibling"]
+    if replaced:
         assert next(s for s in d.sources[item.guid] if s["id"] == "replacement")["status"] == "Paused"
 
 
-def test_failed_update_does_not_excuse_missing_source_using_new_definition(deployment, caplog):
+def test_failed_update_preserves_error_when_missing_source_resume_fails(deployment, caplog):
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
     d.publish_error = RuntimeError("update response lost")
@@ -538,7 +504,6 @@ def test_failed_update_does_not_excuse_missing_source_using_new_definition(deplo
     def invoke(method, url, **kwargs):
         if "updateDefinition" in url:
             d.sources[item.guid] = [s for s in d.sources[item.guid] if s["id"] != "source"]
-            d.defined_sources[item.guid].remove("source")
         return d.invoke(method, url, **kwargs)
 
     d.workspace.endpoint.invoke.side_effect = invoke
@@ -546,11 +511,11 @@ def test_failed_update_does_not_excuse_missing_source_using_new_definition(deplo
         d.run()
     assert caught.value.errors[0][1] is d.publish_error
     assert not d.actions("/getDefinition")
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["sibling"]
-    assert "missing" in caplog.text
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["source", "sibling"]
+    assert "ItemNotFound" in caplog.text
 
 
-def test_recovery_read_failure_does_not_skip_other_sources(deployment):
+def test_recovery_does_not_require_additional_topology_reads(deployment):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
     failed = False
@@ -564,21 +529,20 @@ def test_recovery_read_failure_does_not_skip_other_sources(deployment):
         return d.invoke(method, url, **kwargs)
 
     d.workspace.endpoint.invoke.side_effect = invoke
-    with pytest.raises(PublishError):
-        d.run()
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["second"]
+    d.run()
+    assert not failed
+    assert len(d.actions("/topology")) == 1
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first", "second"]
 
 
-def test_polling_timeout_is_bounded_and_prevents_definition_update(deployment, monkeypatch, mocker):
+def test_topology_failure_prevents_definition_update(deployment):
     d = deployment
-    d.add_item(sources=[d.source("source", "Updating")])
-    clock = d.clock
-    monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
-    retry = mocker.patch("fabric_cicd._items._eventstream.handle_retry", side_effect=handle_retry)
-    with pytest.raises(Exception, match=r"Maximum execution duration|Failed to publish"):
+    d.add_item()
+    error = RuntimeError("topology unavailable")
+    d.workspace.endpoint.invoke.side_effect = error
+    with pytest.raises(PublishError) as caught:
         d.run()
-    assert 3 <= clock.now < 23
-    assert retry.call_args.kwargs["max_duration"] == 3
+    assert caught.value.errors[0][1] is error
     assert not d.imports()
     assert not d.actions("/pause")
 
@@ -586,22 +550,21 @@ def test_polling_timeout_is_bounded_and_prevents_definition_update(deployment, m
 def test_terminal_pause_failure_aborts_and_is_reported(deployment, caplog):
     d = deployment
     d.add_item()
-    d.after_pause["source"] = "PauseFailed"
+    d.pause_errors["source"] = d.rejection("InvalidRequest")
     with pytest.raises((PublishError, RuntimeError)):
         d.run()
     assert not d.imports()
-    assert "pausefailed" in caplog.text
+    assert "InvalidRequest" in caplog.text
 
 
-def test_stuck_pause_does_not_skip_other_recovery(deployment, monkeypatch, caplog):
+def test_resume_api_failure_does_not_skip_other_recovery(deployment, caplog):
     d = deployment
     d.add_item(sources=[d.source("first"), d.source("second")])
-    monkeypatch.setattr(constants, "RETRY_MAX_DURATION_SECONDS", 3)
-    d.after_pause["second"] = "Pausing"
-    with pytest.raises(Exception, match=r"Maximum execution duration|Failed to publish"):
+    d.resume_errors["first"] = d.rejection("InvalidRequest")
+    with pytest.raises(PublishError):
         d.run()
-    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first"]
-    assert not d.imports()
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first", "second"]
+    assert len(d.imports()) == 1
     assert "resume it manually" in caplog.text
 
 
@@ -671,16 +634,17 @@ def test_bulk_excluded_eventstreams_leave_unrelated_publishers_on_original_path(
 
 
 @pytest.mark.parametrize("new", [False, True])
-@pytest.mark.parametrize("entry_point", ["public", "bulk"])
+@pytest.mark.parametrize("entry_point", ["public", "validation"])
 def test_bulk_source_pause_is_rejected_before_any_publish_side_effects(deployment, mocker, new, entry_point):
     d = deployment
     d.add_item(new=new)
     d.add_item("environment", "Environment")
     pre = mocker.patch.object(EnvironmentPublisher, "pre_publish_all")
     post = mocker.patch.object(EnvironmentPublisher, "post_publish_all")
-    publish = publish_all_items if entry_point == "public" else ItemPublisher.publish_all_bulk
+    publish = publish_all_items if entry_point == "public" else validate_bulk_eventstream_source_pause
     with pytest.raises(InputError, match=r"standard publishing only.*Disable 'enable_bulk_publish'"):
         publish(d.workspace)
+    assert not d.workspace.bulk_publish_enabled
     pre.assert_not_called()
     post.assert_not_called()
     d.workspace._publish_folders.assert_not_called()

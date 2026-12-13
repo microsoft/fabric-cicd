@@ -19,7 +19,7 @@ from fabric_cicd._parameter._utils import (
     process_environment_key,
     process_input_path,
 )
-from fabric_cicd.constants import ASYNC_PROVISIONED_ATTRIBUTES, ItemType
+from fabric_cicd.constants import ASYNC_PROVISIONED_ATTRIBUTES, FeatureFlag, ItemType
 
 if TYPE_CHECKING:
     from fabric_cicd._common._item import Item
@@ -64,6 +64,32 @@ def get_bulk_publish_fallback_reasons(fabric_workspace_obj: "FabricWorkspace") -
             "item_name, or file_path filter; add at least one filter to each to enable bulk publish."
         )
     return reasons
+
+
+def validate_bulk_publish(fabric_workspace_obj: "FabricWorkspace") -> None:
+    """Validate requirements after bulk publishing has been selected."""
+    validate_bulk_item_logical_ids(fabric_workspace_obj)
+    validate_bulk_eventstream_source_pause(fabric_workspace_obj)
+
+
+def validate_bulk_eventstream_source_pause(fabric_workspace_obj: "FabricWorkspace") -> None:
+    """Reject source pause/resume for selected Eventstreams when using bulk publishing."""
+    from fabric_cicd._items._base_publisher import ItemPublisher
+
+    if (
+        FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value in constants.FEATURE_FLAG
+        and ItemType.EVENTSTREAM.value in fabric_workspace_obj.item_type_in_scope
+    ):
+        eventstream_publisher = ItemPublisher.create(ItemType.EVENTSTREAM, fabric_workspace_obj)
+        if any(
+            not fabric_workspace_obj._apply_publish_filters(item, name, ItemType.EVENTSTREAM.value)
+            for name, item in eventstream_publisher.get_items_to_publish().items()
+        ):
+            msg = (
+                "The 'enable_eventstream_source_pause' feature flag supports standard publishing only. "
+                "Disable 'enable_bulk_publish' to deploy the selected Eventstreams with source pause/resume."
+            )
+            raise InputError(msg, logger)
 
 
 def validate_bulk_item_logical_ids(fabric_workspace_obj: "FabricWorkspace") -> None:
