@@ -365,6 +365,20 @@ def test_group_id_workspace_replacement_is_scoped_to_datapipelines(semantic_refr
     assert result == json.dumps(content, indent=2)
 
 
+def test_group_id_workspace_replacement_requires_exact_key(semantic_refresh_pipeline):
+    workspace, pipeline, _definition = semantic_refresh_pipeline
+    content = dict.fromkeys(
+        ["groupId", "notgroupId", "mygroupId", "my-groupId", "prefix.groupId", " groupId", "notworkspaceId"],
+        constants.DEFAULT_GUID,
+    )
+
+    result = workspace._replace_workspace_ids(json.dumps(content), pipeline)
+
+    content["groupId"] = workspace.workspace_id
+    content["notworkspaceId"] = workspace.workspace_id
+    assert json.loads(result) == content
+
+
 def test_bulk_semantic_refresh_preserves_references_for_service_resolution(semantic_refresh_pipeline):
     workspace, pipeline, definition = semantic_refresh_pipeline
     parts = workspace._prepare_bulk_item_parts(pipeline, DataPipelinePublisher(workspace))

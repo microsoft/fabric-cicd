@@ -283,7 +283,7 @@ API_FORMAT_MAPPING = {
 
 # REGEX Constants
 WORKSPACE_ID_REFERENCE_REGEX = (
-    r"\"?(default_lakehouse_workspace_id|workspaceId|workspace|groupId)\"?\s*[:=]\s*\"(.*?)\""
+    r"\"?(default_lakehouse_workspace_id|workspaceId|workspace|(?<=\")groupId(?=\"))\"?\s*[:=]\s*\"(.*?)\""
 )
 REFLEX_WORKSPACE_ID_REFERENCE_REGEX = (
     r'(\\"name\\":\\"workspaceId\\",\\"type\\":\\"string\\",\\"value\\":\\")'
