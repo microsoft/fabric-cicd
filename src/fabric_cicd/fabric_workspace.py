@@ -743,11 +743,16 @@ class FabricWorkspace:
             lambda match: (
                 match.group(0).replace(constants.DEFAULT_GUID, self.workspace_id)
                 if match.group(2) == constants.DEFAULT_GUID
-                and (match.group(1) != "groupId" or item_obj.type == ItemType.DATA_PIPELINE.value)
                 else match.group(0)
             ),
             raw_file,
         )
+        if item_obj.type == ItemType.DATA_PIPELINE.value:
+            raw_file = re.sub(
+                constants.DATAPIPELINE_GROUP_ID_REFERENCE_REGEX,
+                rf"\g<1>{self.workspace_id}\g<2>",
+                raw_file,
+            )
         # For Reflex items, also replace default workspace IDs embedded in escaped action definitions
         if item_obj.type == ItemType.REFLEX.value:
             raw_file = re.sub(
