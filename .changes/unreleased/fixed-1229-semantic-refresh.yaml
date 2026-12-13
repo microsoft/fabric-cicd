@@ -1,5 +1,5 @@
 kind: fixed
-body: Rebind same-workspace Semantic Model Refresh activities with zero groupId to the target workspace
+body: Replace zero groupId workspace references in Data Pipeline definitions during standard publishing
 time: 2026-12-13T11:50:37+02:00
 custom:
   Issue: "1229"

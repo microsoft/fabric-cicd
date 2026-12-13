@@ -743,6 +743,7 @@ class FabricWorkspace:
             lambda match: (
                 match.group(0).replace(constants.DEFAULT_GUID, self.workspace_id)
                 if match.group(2) == constants.DEFAULT_GUID
+                and (match.group(1) != "groupId" or item_obj.type == ItemType.DATA_PIPELINE.value)
                 else match.group(0)
             ),
             raw_file,

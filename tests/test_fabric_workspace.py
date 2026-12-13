@@ -271,23 +271,13 @@ def semantic_refresh_pipeline(temp_workspace_dir, patched_fabric_workspace, vali
 
 
 @pytest.mark.parametrize("pipeline_guid", ["", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"])
-@pytest.mark.parametrize(
-    "container",
-    ["root", "ForEach", "Until", "ifTrueActivities", "ifFalseActivities", "cases", "defaultActivities", "deep"],
-)
-def test_publish_semantic_refresh_rebinds_workspace_and_model(semantic_refresh_pipeline, pipeline_guid, container):
-    """Exercise preprocessing, logical IDs, parameters, and workspace IDs in the actual API payload."""
+@pytest.mark.parametrize("nested", [False, True])
+def test_publish_semantic_refresh_rebinds_workspace_and_model(semantic_refresh_pipeline, pipeline_guid, nested):
+    """Exercise logical IDs, parameters, and workspace IDs in the actual API payload."""
     workspace, pipeline, definition = semantic_refresh_pipeline
     activities = definition["properties"]["activities"]
     expected_refresh = activities[0]
-    if container in ("ForEach", "Until"):
-        activities = [{"type": container, "typeProperties": {"activities": activities}}]
-    elif container in ("ifTrueActivities", "ifFalseActivities"):
-        activities = [{"type": "IfCondition", "typeProperties": {container: activities}}]
-    elif container in ("cases", "defaultActivities"):
-        children = [{"value": "match", "activities": activities}] if container == "cases" else activities
-        activities = [{"type": "Switch", "typeProperties": {container: children}}]
-    elif container == "deep":
+    if nested:
         activities = [
             {
                 "type": "ForEach",
@@ -338,13 +328,9 @@ def test_publish_semantic_refresh_preserves_other_references(semantic_refresh_pi
         activity = json.loads(json.dumps(refresh))
         activity["typeProperties"]["groupId"] = group_id
         activities.append(activity)
-    activities.extend([
-        {"type": "PBISemanticModelRefresh", "typeProperties": {}},
-        {"type": "WebActivity", "typeProperties": {"groupId": constants.DEFAULT_GUID, "body": refresh}},
-        {"type": "RefreshDataflow", "typeProperties": {"groupId": constants.DEFAULT_GUID}},
-    ])
+    activities.append({"type": "PBISemanticModelRefresh", "typeProperties": {}})
     definition["properties"]["activities"] = activities
-    definition["properties"]["parameters"] = {"activityPayload": {"defaultValue": refresh}}
+    definition["properties"]["parameters"] = {"otherId": {"defaultValue": constants.DEFAULT_GUID}}
     pipeline.item_files[0].contents = json.dumps(definition)
     expected = json.loads(
         json.dumps(definition).replace(
@@ -352,38 +338,37 @@ def test_publish_semantic_refresh_preserves_other_references(semantic_refresh_pi
         )
     )
 
-    publisher = DataPipelinePublisher(workspace)
-    assert publisher.func_process_file(workspace, pipeline, pipeline.item_files[0]) == pipeline.item_files[0].contents
-    publisher.publish_one(pipeline.name, pipeline)
+    DataPipelinePublisher(workspace).publish_one(pipeline.name, pipeline)
 
     part = workspace.endpoint.invoke.call_args.kwargs["body"]["definition"]["parts"][0]
     assert json.loads(base64.b64decode(part["payload"])) == expected
 
 
-def test_semantic_refresh_processing_is_scoped_to_pipeline_definition(semantic_refresh_pipeline):
-    workspace, pipeline, _definition = semantic_refresh_pipeline
-    file = pipeline.item_files[0]
-    publisher = DataPipelinePublisher(workspace)
-    original = file.contents
-    file_path = pipeline.path / "other.json"
-    file_path.write_text(original, encoding="utf-8")
-    pipeline.collect_item_files()
-    other_file = next(file for file in pipeline.item_files if file.relative_path == "other.json")
-    assert publisher.func_process_file(workspace, pipeline, other_file) == original
+@pytest.mark.parametrize("item_type", ["DataPipeline", "Notebook", "SemanticModel", "Reflex"])
+def test_group_id_workspace_replacement_is_scoped_to_datapipelines(semantic_refresh_pipeline, item_type):
+    workspace, _pipeline, _definition = semantic_refresh_pipeline
+    content = {
+        "groupId": constants.DEFAULT_GUID,
+        "nested": {"groupId": constants.DEFAULT_GUID},
+        "expression": {"groupId": {"type": "Expression", "value": constants.DEFAULT_GUID}},
+        "connection": constants.DEFAULT_GUID,
+        "workspaceId": constants.DEFAULT_GUID,
+    }
+    raw_content = json.dumps(content, indent=2)
 
-    notebook = Item("Notebook", "Notebook", "", "", logical_id=constants.DEFAULT_GUID, item_files=[file])
-    workspace.repository_items["Notebook"] = {notebook.name: notebook}
-    workspace._publish_item(item_name=notebook.name, item_type=notebook.type)
-    part = workspace.endpoint.invoke.call_args.kwargs["body"]["definition"]["parts"][0]
-    published = json.loads(base64.b64decode(part["payload"]))
-    assert published["properties"]["activities"][0]["typeProperties"]["groupId"] == constants.DEFAULT_GUID
+    result = workspace._replace_workspace_ids(raw_content, create_test_item(item_type))
+
+    content["workspaceId"] = workspace.workspace_id
+    if item_type == "DataPipeline":
+        content["groupId"] = workspace.workspace_id
+        content["nested"]["groupId"] = workspace.workspace_id
+    assert result == json.dumps(content, indent=2)
 
 
-def test_bulk_semantic_refresh_rebinds_workspace_but_preserves_logical_model_id(semantic_refresh_pipeline):
+def test_bulk_semantic_refresh_preserves_references_for_service_resolution(semantic_refresh_pipeline):
     workspace, pipeline, definition = semantic_refresh_pipeline
     parts = workspace._prepare_bulk_item_parts(pipeline, DataPipelinePublisher(workspace))
     published = json.loads(base64.b64decode(parts[0]["payload"]))
-    definition["properties"]["activities"][0]["typeProperties"]["groupId"] = workspace.workspace_id
     assert published == definition
 
 
