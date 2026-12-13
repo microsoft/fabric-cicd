@@ -843,3 +843,18 @@ def test_get_token_invalid_cloud_raises_input_error(setup_mocks, monkeypatch):  
     with pytest.raises(InputError, match="moon"):
         FabricEndpoint(token_credential=mock_token_credential)
     mock_token_credential.get_token.assert_not_called()
+
+
+def test_token_refresh_keeps_construction_cloud(setup_mocks, monkeypatch):  # noqa: ARG001
+    """Test that changing the cloud after construction doesn't change an existing endpoint's token scope."""
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "public")
+    mock_token_credential = Mock()
+    mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=0)
+    endpoint = FabricEndpoint(token_credential=mock_token_credential)
+
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "gcchigh")
+    endpoint._get_token()
+
+    assert mock_token_credential.get_token.call_count == 2
+    for call in mock_token_credential.get_token.call_args_list:
+        assert call.args == ("https://api.fabric.microsoft.com/.default",)

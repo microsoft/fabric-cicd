@@ -133,7 +133,9 @@ class FabricWorkspace:
             logger.info(f"Using Fabric cloud '{constants.FABRIC_CLOUD}' (API: {self._api_root_url})")
 
         # Initialize endpoint
-        self.endpoint = FabricEndpoint(token_credential=token_credential, host_app=kwargs.get("host_app"))
+        self.endpoint = FabricEndpoint(
+            token_credential=token_credential, host_app=kwargs.get("host_app"), cloud=constants.FABRIC_CLOUD
+        )
 
         # Set workspace_id class variable
         if workspace_id:

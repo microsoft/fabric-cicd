@@ -1122,9 +1122,9 @@ class ConfigValidator:
                         key, env_value, f"constants.{key}.{env}", _get_config_cloud(constants_section, env)
                     )
             else:
-                # Flat value: { KEY: val }
+                # Flat value: { KEY: val }, applied in the target environment, so use that environment's cloud
                 self._validate_single_constant(
-                    key, value, f"constants.{key}", _get_config_cloud(constants_section, None)
+                    key, value, f"constants.{key}", _get_config_cloud(constants_section, self.environment)
                 )
 
     def _validate_single_constant(self, key: str, value: any, context: str, cloud: Optional[str]) -> None:

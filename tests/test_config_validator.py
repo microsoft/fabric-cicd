@@ -706,6 +706,22 @@ class TestConfigValidator:
 
         assert self.validator.errors == []
 
+    def test_validate_constants_flat_url_uses_target_environment_cloud(self):
+        """Test a flat URL constant is validated against the cloud of the environment being deployed."""
+        constants_dict = {
+            "FABRIC_CLOUD": {"dev": "public", "prod": "gcchigh"},
+            "FABRIC_API_ROOT_URL": "https://highapi.fabric.microsoft.us",
+        }
+
+        self.validator.environment = "prod"
+        self.validator._validate_constants_section(constants_dict)
+        assert self.validator.errors == []
+
+        self.validator.environment = "dev"
+        self.validator._validate_constants_section(constants_dict)
+        assert len(self.validator.errors) == 1
+        assert "invalid hostname" in self.validator.errors[0]
+
     def test_validate_constants_url_skipped_when_cloud_invalid(self):
         """Test an invalid FABRIC_CLOUD is reported once, without extra URL errors."""
         self.validator._validate_constants_section({
