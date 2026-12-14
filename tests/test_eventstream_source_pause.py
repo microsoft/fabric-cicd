@@ -340,12 +340,44 @@ def test_pause_waits_for_paused_before_definition_update(deployment, settles, mo
         assert "Maximum execution duration (3 seconds) exceeded" in str(caught.value.errors[0][1])
         assert not d.imports()
         assert not any(url.endswith("/source/resume") for url, _ in d.actions("/resume"))
-        assert all("response_retry_after" not in call.kwargs for call in retry.call_args_list)
+        assert [call.kwargs["response_retry_after"] for call in retry.call_args_list] == [5] * 4
         assert [call.kwargs["attempt"] for call in retry.call_args_list] == [1, 2, 1, 2]
         assert [call.kwargs["max_duration"] for call in retry.call_args_list] == [3] * 4
         assert [call.kwargs["start_time"] for call in retry.call_args_list] == [0, 0, 4, 4]
         assert d.clock.now == 8
     assert d.sources[item.guid][1]["status"] == "Running"
+
+
+@pytest.mark.parametrize("phase", ["pause", "resume"])
+def test_source_readiness_polling_caps_backoff_at_five_seconds(deployment, mocker, phase):
+    """Keep pause and resume readiness checks responsive after the initial backoff."""
+    d = deployment
+    item = d.add_item()
+    retry = mocker.patch("fabric_cicd._items._eventstream.handle_retry", wraps=handle_retry)
+
+    def delay_readiness():
+        d.sources[item.guid][0]["status"] = "Pausing"
+        d.transitions[item.guid, "source"] = ["Pausing", "Pausing", "Paused"]
+
+    if phase == "pause":
+        d.on_pause = delay_readiness
+    else:
+
+        def invoke(method, url, **kwargs):
+            result = d.invoke(method, url, **kwargs)
+            if "updateDefinition" in url:
+                delay_readiness()
+            return result
+
+        d.workspace.endpoint.invoke.side_effect = invoke
+
+    d.run()
+    assert [call.kwargs["attempt"] for call in retry.call_args_list] == [1, 2, 3]
+    assert [call.kwargs["response_retry_after"] for call in retry.call_args_list] == [5] * 3
+    assert d.clock.now == 4 + 5 + 5
+    assert len(d.imports()) == 1
+    assert len(d.actions("/resume")) == 1
+    assert d.sources[item.guid][0]["status"] == "Running"
 
 
 @pytest.mark.parametrize("delay", ["0", "0.5"])

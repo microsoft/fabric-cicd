@@ -78,9 +78,11 @@ def _wait_for_source_status(
         status = current_source.get("status", "")
         if status.lower() in ready_statuses:
             return status.lower()
+        # Cap readiness backoff so paused sources can resume promptly
         handle_retry(
             attempt=iteration,
             base_delay=_SOURCE_POLL_BASE_DELAY_SECONDS,
+            response_retry_after=5,
             max_duration=constants.RETRY_MAX_DURATION_SECONDS,
             start_time=start_time,
             prepend_message=f"Waiting for {label} to reach {sorted(ready_statuses)}; current status: '{status}'.",
