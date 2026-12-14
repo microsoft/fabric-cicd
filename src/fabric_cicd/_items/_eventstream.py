@@ -16,8 +16,7 @@ from fabric_cicd._items._base_publisher import ItemPublisher
 from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
-_SOURCE_TRANSITION_TIMEOUT_SECONDS = 120
-_SOURCE_POLL_INTERVAL_SECONDS = 2
+_SOURCE_POLL_BASE_DELAY_SECONDS = 2
 
 
 @dataclass
@@ -61,7 +60,7 @@ def _wait_for_source_status(
     fabric_workspace_obj: FabricWorkspace, eventstream_guid: str, source: dict, ready_statuses: set[str]
 ) -> str:
     """Observe a usable source state within a bounded time before issuing the next operation."""
-    deadline = time.monotonic() + _SOURCE_TRANSITION_TIMEOUT_SECONDS
+    start_time = time.time()
     label = f"Eventstream '{eventstream_guid}' source '{source.get('name') or source['id']}'"
     iteration = 1
     while True:
@@ -79,14 +78,11 @@ def _wait_for_source_status(
         status = current_source.get("status", "")
         if status.lower() in ready_statuses:
             return status.lower()
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            msg = f"Timed out waiting for {label} to reach {sorted(ready_statuses)}; last status: '{status}'"
-            raise TimeoutError(msg)
         handle_retry(
             attempt=iteration,
-            base_delay=_SOURCE_POLL_INTERVAL_SECONDS,
-            response_retry_after=min(_SOURCE_POLL_INTERVAL_SECONDS, remaining),
+            base_delay=_SOURCE_POLL_BASE_DELAY_SECONDS,
+            max_duration=constants.RETRY_MAX_DURATION_SECONDS,
+            start_time=start_time,
             prepend_message=f"Waiting for {label} to reach {sorted(ready_statuses)}; current status: '{status}'.",
         )
         iteration += 1

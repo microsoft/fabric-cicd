@@ -186,7 +186,7 @@ def deployment(monkeypatch, mocker):
 
     fake_time = SimpleNamespace(time=lambda: clock.now, sleep=sleep)
     mocker.patch("fabric_cicd._common._fabric_endpoint.time", fake_time)
-    mocker.patch("fabric_cicd._items._eventstream.time", SimpleNamespace(monotonic=lambda: clock.now, sleep=sleep))
+    mocker.patch("fabric_cicd._items._eventstream.time", fake_time)
     return d
 
 
@@ -297,7 +297,7 @@ def test_successful_pause_requires_topology_confirmation(deployment, stale_statu
     else:
         d.run()
         assert len(d.imports()) == 1
-        assert d.clock.now == 2
+        assert d.clock.now == 4
     assert len(d.actions("/resume")) == 1
     assert d.sources[item.guid][0]["status"] == "Running"
     assert stale_returned
@@ -309,7 +309,7 @@ def test_pause_waits_for_paused_before_definition_update(deployment, settles, mo
     """Wait for Paused before updating, bounding waits and recovering siblings on timeout."""
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
-    mocker.patch("fabric_cicd._items._eventstream._SOURCE_TRANSITION_TIMEOUT_SECONDS", 3)
+    mocker.patch("fabric_cicd.constants.RETRY_MAX_DURATION_SECONDS", 3)
     retry = mocker.patch("fabric_cicd._items._eventstream.handle_retry", wraps=handle_retry)
 
     def on_pause():
@@ -329,18 +329,22 @@ def test_pause_waits_for_paused_before_definition_update(deployment, settles, mo
     if settles:
         d.run()
         assert len(d.imports()) == 1
-        assert d.clock.now == 2
+        assert d.clock.now == 4
         assert retry.call_count == 1
+        assert retry.call_args.kwargs["max_duration"] == 3
+        assert retry.call_args.kwargs["start_time"] == 0
     else:
         with pytest.raises(PublishError) as caught:
             d.run()
-        assert isinstance(caught.value.errors[0][1], TimeoutError)
-        assert f"last status: '{source_status}'" in str(caught.value.errors[0][1])
+        assert type(caught.value.errors[0][1]) is Exception
+        assert "Maximum execution duration (3 seconds) exceeded" in str(caught.value.errors[0][1])
         assert not d.imports()
         assert not any(url.endswith("/source/resume") for url, _ in d.actions("/resume"))
-        assert [call.kwargs["response_retry_after"] for call in retry.call_args_list] == [2, 1, 2, 1]
+        assert all("response_retry_after" not in call.kwargs for call in retry.call_args_list)
         assert [call.kwargs["attempt"] for call in retry.call_args_list] == [1, 2, 1, 2]
-        assert d.clock.now == 6
+        assert [call.kwargs["max_duration"] for call in retry.call_args_list] == [3] * 4
+        assert [call.kwargs["start_time"] for call in retry.call_args_list] == [0, 0, 4, 4]
+        assert d.clock.now == 8
     assert d.sources[item.guid][1]["status"] == "Running"
 
 
@@ -390,7 +394,7 @@ def test_resume_waits_for_paused_after_update(deployment, source_status):
         {"startType": "Now"}
     ]
     assert not d.actions("/getDefinition")
-    assert d.clock.now == 2
+    assert d.clock.now == 4
     assert all(source["status"] == "Running" for source in d.sources[item.guid])
 
 
@@ -399,7 +403,7 @@ def test_pause_confirmation_times_out_for_any_nonready_state(deployment, status,
     """Bound pause confirmation for every nonready state without blocking sibling recovery."""
     d = deployment
     item = d.add_item(sources=[d.source("source"), d.source("sibling")])
-    mocker.patch("fabric_cicd._items._eventstream._SOURCE_TRANSITION_TIMEOUT_SECONDS", 3)
+    mocker.patch("fabric_cicd.constants.RETRY_MAX_DURATION_SECONDS", 3)
 
     def on_pause():
         d.sources[item.guid][0]["status"] = status
@@ -408,11 +412,10 @@ def test_pause_confirmation_times_out_for_any_nonready_state(deployment, status,
     with pytest.raises(PublishError) as caught:
         d.run()
     error = caught.value.errors[0][1]
-    assert isinstance(error, TimeoutError)
-    assert "to reach ['paused']" in str(error)
-    assert f"last status: '{status}'" in str(error)
+    assert type(error) is Exception
+    assert "Maximum execution duration (3 seconds) exceeded" in str(error)
     assert not d.imports()
-    assert d.clock.now == (3 if status in {"PauseFailed", "Unknown"} else 6)
+    assert d.clock.now == (4 if status in {"PauseFailed", "Unknown"} else 8)
     assert d.sources[item.guid][1]["status"] == "Running"
 
 
@@ -445,7 +448,7 @@ def test_nonready_resume_failure_recovers_sibling_and_preserves_publish_error(
     """Recover siblings after readiness failures while preserving the original update error."""
     d = deployment
     item = d.add_item(sources=[d.source("first"), d.source("sibling")])
-    mocker.patch("fabric_cicd._items._eventstream._SOURCE_TRANSITION_TIMEOUT_SECONDS", 4)
+    mocker.patch("fabric_cicd.constants.RETRY_MAX_DURATION_SECONDS", 4)
     if publish_fails:
         d.publish_error = RuntimeError("update response lost")
 
@@ -471,14 +474,16 @@ def test_nonready_resume_failure_recovers_sibling_and_preserves_publish_error(
     else:
         recovery_error = primary.errors[0][1]
         if failure == "timeout":
-            assert isinstance(recovery_error, TimeoutError)
-            assert f"last status: '{source_status}'" in str(recovery_error)
+            assert type(recovery_error) is Exception
+            assert "Maximum execution duration (4 seconds) exceeded" in str(recovery_error)
         else:
             assert recovery_error is topology_error
     assert d.clock.now == (4 if failure == "timeout" else 0)
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["sibling"]
     assert d.sources[item.guid][1]["status"] == "Running"
-    assert (f"last status: '{source_status}'" if failure == "timeout" else "topology unavailable") in caplog.text
+    assert (
+        "Maximum execution duration (4 seconds) exceeded" if failure == "timeout" else "topology unavailable"
+    ) in caplog.text
 
 
 @pytest.mark.parametrize(
@@ -628,7 +633,7 @@ def test_recovery_waits_for_temporary_states_to_settle(deployment, initial, sett
     d.run()
     assert len(d.actions("/resume")) == (0 if settled == "Running" else 1)
     assert d.sources[item.guid][0]["status"] == "Running"
-    assert d.clock.now == 2
+    assert d.clock.now == 4
 
 
 def test_pause_rejection_preserves_error_and_checks_running_state(deployment, caplog):
