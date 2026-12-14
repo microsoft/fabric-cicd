@@ -3,16 +3,21 @@
 
 """Functions to process and deploy Eventstream item."""
 
+import json
 import logging
+import time
 from dataclasses import dataclass
 
 from fabric_cicd import FabricWorkspace, constants
 from fabric_cicd._common._exceptions import PublishError
+from fabric_cicd._common._fabric_endpoint import handle_retry
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher
 from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
+_SOURCE_TRANSITION_TIMEOUT_SECONDS = 120
+_SOURCE_POLL_INTERVAL_SECONDS = 2
 
 
 @dataclass
@@ -41,8 +46,62 @@ def _pause_source(fabric_workspace_obj: FabricWorkspace, eventstream_guid: str, 
     )
 
 
+def _get_definition_source_ids(contents: str | bytes) -> set[str]:
+    """Require an explicit source list before using the submitted definition to skip recovery."""
+    sources = json.loads(contents)["sources"]
+    if not isinstance(sources, list) or any(
+        not isinstance(source, dict) or not isinstance(source.get("id"), str) or not source["id"] for source in sources
+    ):
+        msg = "Eventstream definition contains an invalid sources list"
+        raise ValueError(msg)
+    return {source["id"] for source in sources}
+
+
+def _wait_for_source_status(
+    fabric_workspace_obj: FabricWorkspace, eventstream_guid: str, source: dict, ready_statuses: set[str]
+) -> str:
+    """Observe a usable source state within a bounded time before issuing the next operation."""
+    deadline = time.monotonic() + _SOURCE_TRANSITION_TIMEOUT_SECONDS
+    label = f"Eventstream '{eventstream_guid}' source '{source.get('name') or source['id']}'"
+    iteration = 1
+    while True:
+        current_source = next(
+            (
+                current
+                for current in _get_topology_sources(fabric_workspace_obj, eventstream_guid)
+                if current.get("id") == source["id"]
+            ),
+            None,
+        )
+        if current_source is None:
+            msg = f"{label} is missing from topology; cannot confirm its state"
+            raise RuntimeError(msg)
+        status = current_source.get("status", "")
+        if status.lower() in ready_statuses:
+            return status.lower()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            msg = f"Timed out waiting for {label} to reach {sorted(ready_statuses)}; last status: '{status}'"
+            raise TimeoutError(msg)
+        handle_retry(
+            attempt=iteration,
+            base_delay=_SOURCE_POLL_INTERVAL_SECONDS,
+            response_retry_after=min(_SOURCE_POLL_INTERVAL_SECONDS, remaining),
+            prepend_message=f"Waiting for {label} to reach {sorted(ready_statuses)}; current status: '{status}'.",
+        )
+        iteration += 1
+
+
 def _resume_source(fabric_workspace_obj: FabricWorkspace, eventstream_guid: str, source: dict) -> None:
     """Resume Sample Data from now and other sources from where they last stopped."""
+    status = _wait_for_source_status(
+        fabric_workspace_obj,
+        eventstream_guid,
+        source,
+        {"unknown", "paused", "pausefailed", "resumed", "resumefailed", "running"},
+    )
+    if status == "running":
+        return
     logger.info("%sResuming Eventstream source '%s'", constants.INDENT, source.get("name", source["id"]))
     fabric_workspace_obj.endpoint.invoke(
         method="POST",
@@ -69,7 +128,7 @@ class EventstreamPublisher(ItemPublisher):
             pause_or_publish_failed = False
         finally:
             try:
-                self.resume_sources(attempted)
+                self.resume_sources(attempted, published_item=item if not pause_or_publish_failed else None)
             except PublishError:
                 # Recovery errors are logged; keep the original pause or publish error if one exists
                 if not pause_or_publish_failed:
@@ -95,14 +154,34 @@ class EventstreamPublisher(ItemPublisher):
                 pause_attempt = _SourcePauseAttempt(item.guid, source)
                 attempted.append(pause_attempt)
                 _pause_source(self.fabric_workspace_obj, item.guid, source)
+            for source in running_sources:
+                _wait_for_source_status(self.fabric_workspace_obj, item.guid, source, {"paused"})
 
-    def resume_sources(self, attempted: list[_SourcePauseAttempt]) -> None:
+    def resume_sources(self, attempted: list[_SourcePauseAttempt], *, published_item: Item | None = None) -> None:
         """Attempt to resume each source whose pause was attempted, then report any failures."""
         errors: list[tuple[str, Exception]] = []
+        source_ids: set[str] | None = None
         for pause_attempt in attempted:
             guid, original_source = pause_attempt.guid, pause_attempt.source
             source_id = original_source["id"]
             try:
+                if published_item is not None:
+                    if source_ids is None:
+                        source_ids = next(
+                            (
+                                _get_definition_source_ids(file.contents)
+                                for file in published_item.item_files
+                                if file.relative_path == "eventstream.json"
+                            ),
+                            None,
+                        )
+                    if source_ids is not None and source_id not in source_ids:
+                        logger.debug(
+                            "Eventstream '%s' source '%s' was not found; skipping resume.",
+                            published_item.name or guid,
+                            original_source.get("name") or source_id,
+                        )
+                        continue
                 _resume_source(self.fabric_workspace_obj, guid, original_source)
             except Exception as error:
                 # Keep recovering other sources even if this one fails
