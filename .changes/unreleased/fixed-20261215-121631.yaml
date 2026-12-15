@@ -1,5 +1,5 @@
 kind: fixed
-body: Allow OrgApp and OrgAppAudience deployment to Pro workspaces without assigned capacity while retaining capacity checks for other item types.
+body: Allow OrgApp and OrgAppAudience deployment to PowerBI Pro workspaces without assigned capacity
 time: 2026-12-15T12:16:31.3639051+02:00
 custom:
     Author: shirasassoon

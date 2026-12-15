@@ -207,17 +207,17 @@
 
 ## Org App
 
-- **Capacity:** Org Apps can be deployed to [Pro workspaces without assigned capacity](https://learn.microsoft.com/en-us/power-bi/explore-reports/org-app-items#workspace-type-set-to-pro-fabric-trial-or-capacity). All item types in `item_type_in_scope` must support deployment without capacity; including a capacity-dependent type such as `Warehouse` still requires assigned capacity.
-- Include `OrgAppAudience` in `item_type_in_scope` to deploy the app's audiences.
 - **Parameterization:**
     - Embedded items within the same workspace are automatically re-pointed to the new item in the target workspace.
+- **Capacity:** Org Apps can be deployed to [PowerBI Pro workspaces without assigned capacity](https://learn.microsoft.com/en-us/power-bi/explore-reports/org-app-items#workspace-type-set-to-pro-fabric-trial-or-capacity). All item types in `item_type_in_scope` must support deployment without capacity; including a capacity-dependent type such as `Notebook` still requires assigned capacity and will fail deployment.
+- Include `OrgAppAudience` in `item_type_in_scope` to deploy the app's audiences.
 
 ## Org App Audience
 
-- **Capacity:** Like their parent Org App, audiences can be deployed to Pro workspaces without assigned capacity.
 - **Parameterization:**
     - The parent Org App reference (`parentAppId`) and referenced content items are automatically re-pointed to the deployed items in the target workspace.
 - In Fabric, an Org App Audience is not a standalone item. However, during deployment, it is treated as such. Its source control files are located within a `.children` folder under the directory of the parent Org App.
+- **Capacity:** Like their parent Org App, audiences can be deployed to Pro workspaces without assigned capacity.
 
 ## Paginated Report
 
