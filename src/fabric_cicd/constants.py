@@ -262,7 +262,13 @@ SHELL_ONLY_PUBLISH = [
 BULK_ITEM_COUNT_LIMIT = 1000
 
 # Items that do not require assigned capacity
-NO_ASSIGNED_CAPACITY_REQUIRED = [ItemType.SEMANTIC_MODEL.value, ItemType.REPORT.value, ItemType.PAGINATED_REPORT.value]
+NO_ASSIGNED_CAPACITY_REQUIRED = [
+    ItemType.SEMANTIC_MODEL.value,
+    ItemType.REPORT.value,
+    ItemType.PAGINATED_REPORT.value,
+    ItemType.ORG_APP.value,
+    ItemType.ORG_APP_AUDIENCE.value,
+]
 
 # Exclude Path Regex Patterns for filtering files during publish
 EXCLUDE_PATH_REGEX_MAPPING = {
