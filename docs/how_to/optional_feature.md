@@ -199,6 +199,7 @@ The token credential must sign in to the same cloud. For example, set the `autho
 - `configure_fabric_cloud` and the `FABRIC_CLOUD` config constant reset `FABRIC_API_ROOT_URL` and `DEFAULT_API_ROOT_URL` to the cloud's endpoint. Set either URL after selecting the cloud, or in the same `constants` section, to override it.
 - In a sovereign cloud, API URLs must belong to that cloud. A URL from another cloud raises an error before any token is requested.
 - `configure_fabric_fqdn` is supported in the public cloud only and raises an error in a sovereign cloud.
+- The cloud setting applies to the whole Python process. Select the cloud before creating any `FabricWorkspace`, and don't change it while those workspaces are in use; otherwise API endpoints and token audiences can mismatch and deployments fail. To deploy to more than one cloud, use a separate Python process per cloud.
 
 ## Bulk Publish
 
