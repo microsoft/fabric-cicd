@@ -120,9 +120,9 @@
 - **Initial deployment** requires waiting for the table to populate in the destination lakehouse if a lakehouse destination is present in the eventstream.
 - **Source Pause and Resume:** Enable the [`enable_eventstream_source_pause`](../how_to/optional_feature.md#feature-flags) feature flag when deploying Eventstreams that contain private endpoint sources.
     - **Publishing mode:** Supported for **standard publishing only.** Disable `enable_bulk_publish` when deploying selected Eventstreams with this flag enabled. Incompatible bulk deployments fail before publishing.
-    - **Pausing:** Before updating each selected, existing Eventstream, the feature attempts to pause _all running sources_, not just private endpoint sources. Sources already paused or stopped before deployment are left unchanged.
-    - **Resuming:** After the update, the feature attempts to resume sources whose pause was attempted. Sources removed by a successful update are skipped.
-    - **Recovery:** If pausing or updating fails, the feature still attempts to resume sources whose pause was attempted. Manual recovery may be required if a source remains paused.
+    - **Pausing:** Before updating the definition of each selected, existing Eventstream, the feature attempts to pause _all running sources_, not just private endpoint sources. Sources already paused or stopped before deployment are left unchanged.
+    - **Resuming:** After the update definition, the feature attempts to resume sources whose pause was attempted. Sources removed by a successful update are skipped.
+    - **Recovery:** If pausing or publish fails, the feature still attempts to resume sources whose pause was attempted. Manual recovery may be required if a source remains paused.
     - **Exclusions:** Excluded Eventstreams are not queried, paused, or resumed. New Eventstreams skip source management.
     - **Source compatibility:** Not all source types support pause and resume. This feature attempts to pause every running source, so unsupported sources can cause deployment failures. Before enabling the flag, check the [Fabric pause/resume support table](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/event-streams/pause-resume-data-streams).
 
