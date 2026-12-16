@@ -25,6 +25,8 @@ class _SourcePauseAttempt:
 
     guid: str
     source: dict
+    eventstream_name: str
+    confirmed_paused: bool = False
 
 
 def _get_topology_sources(fabric_workspace_obj: FabricWorkspace, eventstream_guid: str) -> list[dict]:
@@ -53,7 +55,7 @@ def _get_definition_source_ids(contents: str | bytes) -> set[str]:
     ):
         msg = "Eventstream definition contains an invalid sources list"
         raise ValueError(msg)
-    return {source["id"] for source in sources}
+    return {source["id"].lower() for source in sources}
 
 
 def _wait_for_source_status(
@@ -90,8 +92,9 @@ def _wait_for_source_status(
         iteration += 1
 
 
-def _resume_source(fabric_workspace_obj: FabricWorkspace, eventstream_guid: str, source: dict) -> None:
+def _resume_source(fabric_workspace_obj: FabricWorkspace, attempt: _SourcePauseAttempt) -> None:
     """Resume Sample Data from now and other sources from where they last stopped."""
+    eventstream_guid, source = attempt.guid, attempt.source
     status = _wait_for_source_status(
         fabric_workspace_obj,
         eventstream_guid,
@@ -99,6 +102,13 @@ def _resume_source(fabric_workspace_obj: FabricWorkspace, eventstream_guid: str,
         {"unknown", "paused", "pausefailed", "resumed", "resumefailed", "running"},
     )
     if status == "running":
+        if not attempt.confirmed_paused:
+            logger.warning(
+                "Pause for Eventstream '%s' source '%s' was not confirmed before recovery; "
+                "the source still reports Running and may pause later. Check its state in Fabric.",
+                attempt.eventstream_name or eventstream_guid,
+                source.get("name") or source["id"],
+            )
         return
     logger.info("%sResuming Eventstream source '%s'", constants.INDENT, source.get("name", source["id"]))
     fabric_workspace_obj.endpoint.invoke(
@@ -147,42 +157,49 @@ class EventstreamPublisher(ItemPublisher):
                 for source in _get_topology_sources(self.fabric_workspace_obj, item.guid)
                 if source.get("status", "").lower() == "running"
             ]
+            item_attempts: list[_SourcePauseAttempt] = []
             for source in running_sources:
                 # Track before requesting a pause so recovery can handle lost responses
-                pause_attempt = _SourcePauseAttempt(item.guid, source)
+                pause_attempt = _SourcePauseAttempt(item.guid, source, item.name)
                 attempted.append(pause_attempt)
+                item_attempts.append(pause_attempt)
                 _pause_source(self.fabric_workspace_obj, item.guid, source)
-            for source in running_sources:
-                _wait_for_source_status(self.fabric_workspace_obj, item.guid, source, {"paused"})
+            for pause_attempt in item_attempts:
+                _wait_for_source_status(self.fabric_workspace_obj, item.guid, pause_attempt.source, {"paused"})
+                pause_attempt.confirmed_paused = True
 
     def resume_sources(self, attempted: list[_SourcePauseAttempt], *, published_item: Item | None = None) -> None:
         """Attempt to resume each source whose pause was attempted, then report any failures."""
         errors: list[tuple[str, Exception]] = []
         source_ids: set[str] | None = None
+        if published_item is not None and attempted:
+            definition_file = next(
+                (file for file in published_item.item_files if file.relative_path == "eventstream.json"),
+                None,
+            )
+            if definition_file is not None:
+                try:
+                    source_ids = _get_definition_source_ids(definition_file.contents)
+                except (KeyError, TypeError, ValueError) as error:
+                    logger.warning(
+                        "Could not read the submitted definition for Eventstream '%s' to identify removed sources: "
+                        "%s. Attempting recovery for every source whose pause was attempted.",
+                        published_item.name or (attempted[0].guid if attempted else ""),
+                        error,
+                    )
         for pause_attempt in attempted:
             guid, original_source = pause_attempt.guid, pause_attempt.source
             source_id = original_source["id"]
             try:
-                if published_item is not None:
-                    if source_ids is None:
-                        source_ids = next(
-                            (
-                                _get_definition_source_ids(file.contents)
-                                for file in published_item.item_files
-                                if file.relative_path == "eventstream.json"
-                            ),
-                            None,
-                        )
-                    if source_ids is not None and source_id not in source_ids:
-                        logger.debug(
-                            "Eventstream '%s' source '%s' was not found; skipping resume.",
-                            published_item.name or guid,
-                            original_source.get("name") or source_id,
-                        )
-                        continue
-                _resume_source(self.fabric_workspace_obj, guid, original_source)
+                if source_ids is not None and source_id.lower() not in source_ids:
+                    logger.debug(
+                        "Eventstream '%s' source '%s' was not found; skipping resume.",
+                        published_item.name or guid,
+                        original_source.get("name") or source_id,
+                    )
+                    continue
+                _resume_source(self.fabric_workspace_obj, pause_attempt)
             except Exception as error:
-                # Keep recovering other sources even if this one fails
                 label = f"Recover Eventstream '{guid}' source '{source_id}'"
                 errors.append((label, error))
                 logger.error(

@@ -348,6 +348,27 @@ def test_pause_waits_for_paused_before_definition_update(deployment, settles, mo
     assert d.sources[item.guid][1]["status"] == "Running"
 
 
+def test_unconfirmed_pause_still_running_warns_without_invalid_resume(deployment, caplog):
+    """Warn when an accepted pause is unconfirmed and topology still reports Running."""
+    d = deployment
+    item = d.add_item(sources=[d.source("accepted"), d.source("failed")])
+    d.pause_errors["failed"] = RuntimeError("sibling pause failed")
+
+    def invoke(method, url, **kwargs):
+        result = d.invoke(method, url, **kwargs)
+        if url.endswith("/accepted/pause"):
+            d.sources[item.guid][0]["status"] = "Running"
+        return result
+
+    d.workspace.endpoint.invoke.side_effect = invoke
+    with pytest.raises(PublishError):
+        d.run()
+    assert not d.imports()
+    assert not d.actions("/resume")
+    assert f"Eventstream '{item.name}' source 'accepted' was not confirmed before recovery" in caplog.text
+    assert "may pause later" in caplog.text
+
+
 @pytest.mark.parametrize("phase", ["pause", "resume"])
 def test_source_readiness_polling_caps_backoff_at_five_seconds(deployment, mocker, phase):
     """Keep pause and resume readiness checks responsive after the initial backoff."""
@@ -719,6 +740,7 @@ def test_uncertain_pause_remaining_running_does_not_issue_invalid_resume(deploym
     assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["first"]
     assert all(source["status"] == "Running" for source in d.sources[item.guid])
     assert d.clock.now == 0
+    assert "source 'uncertain' was not confirmed before recovery" in caplog.text
     assert "resume it manually" not in caplog.text
 
 
@@ -814,19 +836,31 @@ def test_unexpectedly_missing_retained_source_is_reported_and_recovers_sibling(d
 
 
 @pytest.mark.parametrize("contents", ["not-json", '{"sources": {}}', "{}", '{"sources": [{}]}'])
-def test_invalid_submitted_definition_is_reported_without_inferring_removal(deployment, contents, caplog):
-    """Report invalid submitted definitions without interpreting them as empty source lists."""
+def test_invalid_submitted_definition_warns_and_recovers_all_sources(deployment, contents, caplog):
+    """Recover every attempted source once if deletion detection cannot parse the definition."""
     d = deployment
-    caplog.set_level("DEBUG", logger="fabric_cicd._items._eventstream")
+    caplog.set_level("WARNING", logger="fabric_cicd._items._eventstream")
     d.add_item(sources=[d.source("source"), d.source("sibling")])
     d.workspace._replace_parameters.side_effect = lambda _file, _item: contents
-    with pytest.raises(PublishError) as caught:
-        d.run()
-    errors = caught.value.errors[0][1].errors
-    assert len(errors) == 2
-    assert all(isinstance(error, (ValueError, KeyError)) for _, error in errors)
+    d.run()
     assert not d.actions("/getDefinition")
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == ["source", "sibling"]
+    assert caplog.text.count("Could not read the submitted definition") == 1
+    assert "Attempting recovery for every source" in caplog.text
     assert "skipping resume" not in caplog.text
+
+
+def test_definition_source_ids_match_case_insensitively(deployment):
+    """Resume a retained source when its UUID casing differs in the definition."""
+    d = deployment
+    source_id = "aabbccdd-1234-4567-89ab-123456789abc"
+    item = d.add_item(sources=[d.source(source_id)])
+    d.workspace._replace_parameters.side_effect = lambda _file, _item: json.dumps({
+        "sources": [d.source(source_id.upper())]
+    })
+    d.run()
+    assert [url.split("/")[-2] for url, _ in d.actions("/resume")] == [source_id]
+    assert d.sources[item.guid][0]["status"] == "Running"
 
 
 def test_missing_submitted_definition_does_not_skip_recovery(deployment):
