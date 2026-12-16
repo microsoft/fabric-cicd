@@ -259,8 +259,10 @@
 ## SQL Database
 
 - **Parameterization:**
-    - The `find_replace` section in the `parameter.yml` file is not applied.
-- **SQL Database content is not deployed.** Only the item shell is deployed. The SQL database schema (DDL) must be deployed separately using a DACPAC or other tools such as dbt.
+    - The `find_replace` section in the `parameter.yml` file is applied only when publishing the full SQL project definition.
+- **Deployment:**
+    - **Publishing:** Deploys item metadata only (shell-only) by default. Enable `enable_sqldatabase_definition_publish` to deploy the schema, shared queries, and pre/post-deployment scripts from a Git-exported **SQL project**. If no `.sqlproj` file is present, publishing falls back to shell-only with a warning. Stored data is not copied.
+    - **Bulk publishing:** Requires `enable_sqldatabase_definition_publish` and a `.sqlproj` file for each selected SQL Database. If the flag is disabled or any selected SQL Database lacks a `.sqlproj` file, deployment falls back to standard publishing. SQL Databases with the flag disabled or no `.sqlproj` file are published as shell-only.
 - **Unpublish** is disabled by default, enable with feature flag `enable_sqldatabase_unpublish`.
 
 ## User Data Function

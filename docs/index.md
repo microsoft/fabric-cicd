@@ -8,8 +8,7 @@ fabric-cicd is a Python library designed for use with [Microsoft Fabric](https:/
 
 ## Supported Item Types
 
-<!--BEGIN-SUPPORTED-ITEM-TYPES-->
-<!--END-SUPPORTED-ITEM-TYPES-->
+See the complete list of supported item types [here](reference/item_types.md).
 
 ## Installation
 

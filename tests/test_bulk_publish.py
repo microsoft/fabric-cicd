@@ -80,6 +80,7 @@ def bulk_publish_flags():
     constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_EXPERIMENTAL_FEATURES.value)
     constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_BULK_PUBLISH.value)
     constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_WAREHOUSE_DEFINITION_PUBLISH.value)
+    constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
     constants.FEATURE_FLAG.discard(FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value)
     yield
     constants.FEATURE_FLAG.clear()
@@ -342,6 +343,79 @@ def test_get_bulk_publish_fallback_reasons(
 @pytest.mark.usefixtures("bulk_publish_flags")
 class TestBulkPublishFallback:
     """Tests for conditions that cause fallback to standard publishing."""
+
+    @pytest.mark.parametrize("definition_enabled", [False, True])
+    @pytest.mark.parametrize("has_sql_project", [False, True])
+    @pytest.mark.parametrize("deployed", [False, True])
+    def test_sqldatabase_bulk_requires_enabled_sql_project(
+        self, mock_endpoint, temp_workspace_dir, definition_enabled, has_sql_project, deployed
+    ):
+        """Only opted-in SQL projects use bulk; shell-only items use standard publishing."""
+        if definition_enabled:
+            constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_SQLDATABASE_DEFINITION_PUBLISH.value)
+        item_dir = create_test_item_dir(
+            temp_workspace_dir, "Databases", "TestSQLDatabase", "SQLDatabase", VALID_WORKSPACE_ID
+        )
+        if has_sql_project:
+            (item_dir / "sqldb.sqlproj").write_text("<Project />", encoding="utf-8")
+        bodies = capture_bulk_bodies(mock_endpoint)
+        with patched_workspace(mock_endpoint, temp_workspace_dir, item_type_in_scope=["SQLDatabase"]) as workspace:
+            workspace._refresh_repository_items()
+            item = workspace.repository_items["SQLDatabase"]["TestSQLDatabase"]
+            if deployed:
+                item.guid = "existing-database-id"
+            with patch.object(workspace, "_refresh_repository_items"):
+                publish.publish_all_items(workspace)
+
+            expected_bulk = definition_enabled and has_sql_project
+            assert workspace.bulk_publish_enabled is expected_bulk
+            if expected_bulk:
+                assert len(bodies) == 1
+                assert get_bulk_part_names(bodies[0]) == {"TestSQLDatabase"}
+                assert any(part["path"].endswith("/sqldb.sqlproj") for part in bodies[0]["definitionParts"])
+                return
+
+            assert bodies == []
+            item_calls = [
+                call.kwargs
+                for call in mock_endpoint.invoke.call_args_list
+                if call.kwargs.get("method") in {"POST", "PATCH"} and "/items" in call.kwargs["url"]
+            ]
+            assert len(item_calls) == 1
+            request = item_calls[0]
+            assert request["method"] == ("PATCH" if deployed else "POST")
+            assert "definition" not in request["body"]
+            if not deployed:
+                assert request["body"]["folderId"] == "mock-folder-id"
+
+    @pytest.mark.parametrize("selection", ["items", "name", "folder_exclude", "folder_include", "absent"])
+    def test_unselected_sqldatabase_does_not_force_fallback(self, mock_endpoint, temp_workspace_dir, selection):
+        """An absent or excluded SQL Database does not prevent other items from using bulk."""
+        if selection != "absent":
+            create_test_item_dir(temp_workspace_dir, "Databases", "TestSQLDatabase", "SQLDatabase", "db-id")
+        create_test_item_dir(temp_workspace_dir, None, "TestNotebook", "Notebook", "nb-id")
+        options = {
+            "items": {"items_to_include": ["TestNotebook.Notebook"]},
+            "name": {"item_name_exclude_regex": "^TestSQLDatabase$"},
+            "folder_exclude": {"folder_path_exclude_regex": "^/Databases$"},
+            "folder_include": {"folder_path_to_include": ["/OtherFolder"]},
+            "absent": {},
+        }
+        bodies = capture_bulk_bodies(mock_endpoint)
+        with (
+            extra_flags(
+                FeatureFlag.ENABLE_ITEMS_TO_INCLUDE,
+                FeatureFlag.ENABLE_EXCLUDE_FOLDER,
+                FeatureFlag.ENABLE_INCLUDE_FOLDER,
+            ),
+            patched_workspace(
+                mock_endpoint, temp_workspace_dir, item_type_in_scope=["SQLDatabase", "Notebook"]
+            ) as workspace,
+        ):
+            publish.publish_all_items(workspace, **options[selection])
+            assert workspace.bulk_publish_enabled is True
+            assert len(bodies) == 1
+            assert get_bulk_part_names(bodies[0]) == {"TestNotebook"}
 
     @pytest.mark.parametrize(
         ("unsupported_types", "expected_bulk"),
