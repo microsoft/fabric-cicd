@@ -348,6 +348,8 @@ ASYNC_PROVISIONED_ATTRIBUTES = frozenset({"sqlendpoint", "sqlendpointfqdn", "sql
 PARAMETER_FILE_NAME = "parameter.yml"
 # Allowed YAML file extensions for key_value_replace parameterization
 YAML_FILE_EXTENSIONS = (".yml", ".yaml")
+# Allowed match_policy values for key_value_replace (lenient is the default)
+KEY_VALUE_MATCH_POLICIES = ("lenient", "strict")
 # Parameters to validate
 PARAM_NAMES = ["find_replace", "key_value_replace", "spark_pool", "semantic_model_binding"]
 

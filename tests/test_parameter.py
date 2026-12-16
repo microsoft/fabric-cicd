@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 import json
+import logging
 import re
 from pathlib import Path
 from unittest import mock
@@ -3673,3 +3674,59 @@ key_value_replace:
             environment="PPE",
         )
         assert param._search_dynamic_replacement_item_variables_in_parameter_file() is False
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    [
+        "expression.Server",
+        "expression.'Server Name'",
+        "expression.'It''s'",
+        "dataSource.'SQL/dev;db'.connectionString",
+        "dataSource.Src.connectionDetails.address.server",
+    ],
+)
+def test_validate_key_value_find_key_accepts_tmdl_paths(empty_parameter, find_key):
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is True
+    assert msg == "Valid TMDL path"
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    ["expression", "expression.Server.value", "dataSource.Src", "table.Sales.column", "expression.'Unclosed"],
+)
+def test_validate_key_value_find_key_rejects_invalid_tmdl_paths(empty_parameter, find_key):
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is False
+    assert "expression.<Name>" in msg
+
+
+@pytest.mark.parametrize(
+    ("match_policy", "expected"), [("strict", True), ("LENIENT", True), ("exact", False), (1, False)]
+)
+def test_validate_key_value_match_policy_values(empty_parameter, match_policy, expected):
+    param_dict = {
+        "find_key": "expression.Server",
+        "replace_value": {"DEV": "x"},
+        "item_name": "Sales",
+        "match_policy": match_policy,
+    }
+    ok, msg = empty_parameter._validate_required_values("key_value_replace", param_dict)
+    assert ok is expected
+    if not expected:
+        assert "Invalid match_policy" in msg
+
+
+def test_validate_key_value_match_policy_is_allowed_key(empty_parameter):
+    keys = ["find_key", "replace_value", "item_type", "item_name", "file_path", "match_policy"]
+    ok, _ = empty_parameter._validate_parameter_keys("key_value_replace", keys)
+    assert ok is True
+
+
+def test_validate_key_value_strict_without_filters_warns(empty_parameter, caplog):
+    param_dict = {"find_key": "expression.Server", "replace_value": {"DEV": "x"}, "match_policy": "strict"}
+    with caplog.at_level(logging.WARNING):
+        ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)
+    assert ok is True
+    assert "without an item_type, item_name, or file_path filter" in caplog.text

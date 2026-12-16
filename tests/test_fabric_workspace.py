@@ -994,6 +994,223 @@ key_value_replace:
     assert _yaml.safe_load(result)["driver_cores"] == 16
 
 
+TMDL_EXPRESSIONS = (
+    'expression Server = "dev.sql" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
+    "\tlineageTag: 1a\n"
+    "\n"
+    "expression 'Database Name' =\n"
+    '\t\t"dev_db" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
+    "\tlineageTag: 2b\n"
+)
+
+
+def _create_semantic_model(root, name, files):
+    """Create a Semantic Model item folder with a .platform file and the given definition files."""
+    import uuid
+
+    item_dir = root / f"{name}.SemanticModel"
+    item_dir.mkdir(parents=True)
+    platform = {
+        "metadata": {"type": "SemanticModel", "displayName": name},
+        "config": {"version": "2.0", "logicalId": str(uuid.uuid4())},
+    }
+    (item_dir / ".platform").write_text(json.dumps(platform))
+    for relative_path, content in files.items():
+        file_path = item_dir / relative_path
+        file_path.parent.mkdir(parents=True, exist_ok=True)
+        file_path.write_bytes(content.encode("utf-8"))
+    return item_dir
+
+
+def _semantic_model_workspace(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content):
+    (temp_workspace_dir / "parameter.yml").write_text(parameter_content)
+    return patched_fabric_workspace(
+        workspace_id=valid_workspace_id,
+        repository_directory=str(temp_workspace_dir),
+        item_type_in_scope=["SemanticModel"],
+        environment="PROD",
+    )
+
+
+def _parameterizable_files(item):
+    return [f for f in item.item_files if f.type == "text" and f.name != ".platform"]
+
+
+def test_key_value_replace_tmdl_end_to_end(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id):
+    """A TMDL find_key in a real parameter.yml passes validation and replaces only the parameter literal."""
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.'Database Name'
+      replace_value:
+        PROD: prod_db
+      item_type: SemanticModel
+      item_name: Sales
+      match_policy: strict
+    - find_key: $.compatibilityLevel
+      replace_value:
+        PROD: 1600
+      item_name: Sales
+"""
+    _create_semantic_model(
+        temp_workspace_dir,
+        "Sales",
+        {
+            "definition/expressions.tmdl": TMDL_EXPRESSIONS,
+            "definition/tables/Sales.tmdl": 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n',
+            "definition.pbism": '{"version": "4.0", "compatibilityLevel": 1550}',
+        },
+    )
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    item = workspace.repository_items["SemanticModel"]["Sales"]
+    files = {f.name: f for f in item.item_files}
+
+    workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+
+    expressions_file = files["expressions.tmdl"]
+    expressions_result = workspace._replace_parameters(expressions_file, item)
+    assert expressions_result == expressions_file.contents.replace('"dev_db" meta', '"prod_db" meta')
+    assert expressions_result != expressions_file.contents
+
+    table_result = workspace._replace_parameters(files["Sales.tmdl"], item)
+    assert table_result == files["Sales.tmdl"].contents
+
+    pbism_result = workspace._replace_parameters(files["definition.pbism"], item)
+    assert json.loads(pbism_result)["compatibilityLevel"] == 1600
+
+
+@pytest.mark.parametrize(
+    ("expression_files", "expected_error"),
+    [
+        ({}, "found no match"),
+        ({"definition/expressions.tmdl": TMDL_EXPRESSIONS}, None),
+        (
+            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
+            "found 2 matches",
+        ),
+    ],
+)
+def test_key_value_replace_strict_match_policy(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, expression_files, expected_error
+):
+    """Strict match_policy requires exactly one match per item, counted across all of the item's files."""
+    from fabric_cicd._common._exceptions import ParameterFileError
+
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.Server
+      replace_value:
+        PROD: prod.sql
+      item_name: Sales
+      match_policy: strict
+"""
+    files = {"definition/model.tmdl": "model Model\n\tculture: en-US\n", **expression_files}
+    _create_semantic_model(temp_workspace_dir, "Sales", files)
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    item = workspace.repository_items["SemanticModel"]["Sales"]
+
+    if expected_error is None:
+        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+        return
+
+    with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
+        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+    message = str(exc_info.value)
+    assert "expression.Server" in message
+    assert "SemanticModel 'Sales'" in message
+    if len(expression_files) == 2:
+        assert "expressions.tmdl (1)" in message
+        assert "more.tmdl (1)" in message
+
+
+@pytest.mark.parametrize(
+    ("expression_files", "expected_log", "log_level"),
+    [
+        ({}, "found no match", "DEBUG"),
+        (
+            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
+            "found 2 matches",
+            "WARNING",
+        ),
+    ],
+)
+def test_key_value_replace_lenient_match_policy_logs(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, caplog, expression_files, expected_log, log_level
+):
+    """Lenient match_policy (the default) logs zero or multiple matches without raising and replaces all matches."""
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.Server
+      replace_value:
+        PROD: prod.sql
+      item_name: Sales
+"""
+    files = {"definition/model.tmdl": "model Model\n", **expression_files}
+    _create_semantic_model(temp_workspace_dir, "Sales", files)
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    item = workspace.repository_items["SemanticModel"]["Sales"]
+
+    with caplog.at_level("DEBUG", logger="fabric_cicd.fabric_workspace"):
+        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+    assert any(r.levelname == log_level and expected_log in r.getMessage() for r in caplog.records)
+
+    for file in _parameterizable_files(item):
+        if file.name != "model.tmdl":
+            assert '"prod.sql" meta' in workspace._replace_parameters(file, item)
+
+
+def test_key_value_replace_strict_ignores_items_outside_filters(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
+):
+    """Items that don't pass the entry's filters aren't counted, so strict doesn't fail for them."""
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.Server
+      replace_value:
+        PROD: prod.sql
+      item_name: Sales
+      match_policy: strict
+"""
+    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
+    _create_semantic_model(temp_workspace_dir, "Finance", {"definition/model.tmdl": "model Model\n"})
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    finance = workspace.repository_items["SemanticModel"]["Finance"]
+
+    workspace._check_key_value_match_policy(finance, _parameterizable_files(finance))
+
+
+def test_key_value_replace_strict_failure_blocks_publish(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint
+):
+    """A strict match_policy failure raises before the item definition is sent to Fabric."""
+    from fabric_cicd._common._exceptions import ParameterFileError
+
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.Missing
+      replace_value:
+        PROD: prod.sql
+      item_name: Sales
+      match_policy: strict
+"""
+    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    mock_endpoint.invoke.reset_mock()
+
+    with pytest.raises(ParameterFileError, match="found no match"):
+        workspace._publish_item(item_name="Sales", item_type="SemanticModel")
+    mock_endpoint.invoke.assert_not_called()
+
+
 def test_empty_logical_id_validation(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):
     """Test that empty logical IDs raise a ParsingError during repository refresh."""
     from fabric_cicd._common._exceptions import ParsingError
