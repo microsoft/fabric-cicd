@@ -20,11 +20,10 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import validate_extra_headers
+from fabric_cicd._common._validate_env_vars import get_cloud_settings, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
-_RESOURCE_URL = "https://api.fabric.microsoft.com/.default"
 _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
@@ -50,6 +49,7 @@ class FabricEndpoint:
         requests_module: requests = requests,
         http_tracer: Optional[HTTPTracer] = None,
         host_app: Optional[str] = None,
+        cloud: Optional[str] = None,
     ) -> None:
         """
         Initializes the FabricEndpoint instance, sets up the authentication token.
@@ -59,6 +59,7 @@ class FabricEndpoint:
             requests_module: The requests module.
             http_tracer: Optional HTTP tracer for debugging. If None, create using factory.
             host_app: Optional host-app identifier supplied by a trusted caller.
+            cloud: The Fabric cloud whose token scope to request. Defaults to the configured cloud.
         """
         self.token_credential = token_credential
         self.requests = requests_module
@@ -66,6 +67,8 @@ class FabricEndpoint:
         self.user_agent = _build_user_agent(host_app)
         self._token: Optional[str] = None
         self._token_expiry: Optional[datetime.datetime] = None
+        # Fixed at construction so a later cloud change can't alter the audience of an existing endpoint's tokens
+        self._token_scope = get_cloud_settings(cloud if cloud is not None else constants.FABRIC_CLOUD).token_scope
 
         # Eagerly validate credentials at init and cache the token
         self._get_token()
@@ -186,7 +189,7 @@ class FabricEndpoint:
             return self._token
 
         try:
-            access_token = self.token_credential.get_token(_RESOURCE_URL)
+            access_token = self.token_credential.get_token(self._token_scope)
             self._token = access_token.token
             self._token_expiry = datetime.datetime.fromtimestamp(access_token.expires_on, tz=datetime.timezone.utc)
             return self._token

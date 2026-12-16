@@ -12,7 +12,12 @@ import yaml
 
 from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError
-from fabric_cicd._common._validate_env_vars import _URL_CONSTANTS, validate_api_url, validate_extra_headers
+from fabric_cicd._common._validate_env_vars import (
+    _URL_CONSTANTS,
+    validate_api_url,
+    validate_cloud,
+    validate_extra_headers,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1113,13 +1118,24 @@ class ConfigValidator:
                     if env_value is None:
                         # null means the constant is not overridden for this environment
                         continue
-                    self._validate_single_constant(key, env_value, f"constants.{key}.{env}")
+                    self._validate_single_constant(
+                        key, env_value, f"constants.{key}.{env}", _get_config_cloud(constants_section, env)
+                    )
             else:
-                # Flat value: { KEY: val }
-                self._validate_single_constant(key, value, f"constants.{key}")
+                # Flat value: { KEY: val }, applied in the target environment, so use that environment's cloud
+                self._validate_single_constant(
+                    key, value, f"constants.{key}", _get_config_cloud(constants_section, self.environment)
+                )
 
-    def _validate_single_constant(self, key: str, value: any, context: str) -> None:
-        """Validate a single constant value."""
+    def _validate_single_constant(self, key: str, value: any, context: str, cloud: Optional[str]) -> None:
+        """Validate a single constant value. URL constants are checked against the cloud selected for the same environment."""
+        if key == "FABRIC_CLOUD":
+            try:
+                validate_cloud(value, context)
+            except InputError as e:
+                self.errors.append(str(e))
+            return
+
         if key == "EXTRA_HEADERS":
             try:
                 validate_extra_headers(value, context)
@@ -1131,10 +1147,26 @@ class ConfigValidator:
             if not isinstance(value, str):
                 self.errors.append(f"'{context}' must be a string URL, got {type(value).__name__}")
                 return
+            if cloud is None:
+                # An invalid FABRIC_CLOUD is reported separately
+                return
             try:
-                validate_api_url(value, context)
+                validate_api_url(value, context, cloud)
             except InputError as e:
                 self.errors.append(str(e))
+
+
+def _get_config_cloud(constants_section: dict, environment: Optional[str]) -> Optional[str]:
+    """Return the cloud a config selects for an environment, the current cloud if unset, or None if invalid."""
+    value = constants_section.get("FABRIC_CLOUD")
+    if isinstance(value, dict):
+        value = value.get(environment) if environment is not None else None
+    if value is None:
+        return constants.FABRIC_CLOUD
+    try:
+        return validate_cloud(value, "constants.FABRIC_CLOUD")
+    except InputError:
+        return None
 
 
 def _redact_header_values(value: object) -> object:
