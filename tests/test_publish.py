@@ -152,6 +152,41 @@ def capacity_workspace():
         pytest.param(["Warehouse"], {}, True, id="missing-response-body"),
         pytest.param(["Report", "SemanticModel", "PaginatedReport"], {"body": {}}, False, id="all-types-exempt"),
         pytest.param(["Report", "Warehouse"], {"body": {}}, True, id="mixed-scope-requires-capacity"),
+        pytest.param(["OrgApp"], {"body": {"capacityId": None}}, False, id="org-app-null-capacity"),
+        pytest.param(["OrgApp"], {"body": {}}, False, id="org-app-missing-capacity"),
+        pytest.param(["OrgAppAudience"], {"body": {"capacityId": None}}, False, id="org-app-audience-null-capacity"),
+        pytest.param(["OrgAppAudience"], {"body": {}}, False, id="org-app-audience-missing-capacity"),
+        pytest.param(
+            ["Report", "SemanticModel", "PaginatedReport", "OrgApp", "OrgAppAudience"],
+            {"body": {"capacityId": None}},
+            False,
+            id="power-bi-and-org-app-types-null-capacity",
+        ),
+        pytest.param(
+            ["Report", "SemanticModel", "PaginatedReport", "OrgApp", "OrgAppAudience"],
+            {"body": {}},
+            False,
+            id="power-bi-and-org-app-types-missing-capacity",
+        ),
+        pytest.param(
+            ["OrgApp", "Warehouse"],
+            {"body": {"capacityId": None}},
+            True,
+            id="org-app-and-warehouse-null-capacity",
+        ),
+        pytest.param(["OrgApp", "Warehouse"], {"body": {}}, True, id="org-app-and-warehouse-missing-capacity"),
+        pytest.param(
+            ["OrgApp", "OrgAppAudience", "Warehouse"],
+            {"body": {"capacityId": None}},
+            True,
+            id="org-app-types-and-warehouse-null-capacity",
+        ),
+        pytest.param(
+            ["OrgApp", "OrgAppAudience", "Warehouse"],
+            {"body": {}},
+            True,
+            id="org-app-types-and-warehouse-missing-capacity",
+        ),
     ],
 )
 def test_validate_workspace_capacity(capacity_workspace, item_types, response, should_fail):
@@ -174,8 +209,10 @@ def test_validate_workspace_capacity(capacity_workspace, item_types, response, s
     )
 
 
-def test_validate_workspace_capacity_propagates_api_errors(capacity_workspace):
+@pytest.mark.parametrize("item_types", [["Warehouse"], ["OrgApp"], ["OrgApp", "OrgAppAudience"]])
+def test_validate_workspace_capacity_propagates_api_errors(capacity_workspace, item_types):
     """An API failure must not be interpreted as missing or sufficient capacity."""
+    capacity_workspace.item_type_in_scope = item_types
     api_error = RuntimeError("Capacity lookup failed")
     capacity_workspace.endpoint.invoke.side_effect = api_error
 

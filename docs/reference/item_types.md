@@ -80,7 +80,7 @@
 
 - **Parameterization:**
     - Activities connected to items that exist in a different workspace will always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
-    - Activities connected to items within the same workspace are automatically re-pointed to the new item in the target workspace. **Note: Activities referencing items that don't use _logical ID_ and _default workspace ID_ (such as Refresh Dataflow and Refresh Semantic Model) require parameterization.**
+    - Activities connected to items within the same workspace are automatically re-pointed to the new item in the target workspace. **Note: Activities referencing items that don't use _logical ID_ and _default workspace ID_ require parameterization.**
 - **Connections** are not source controlled and must be created manually.
 - If you are using connections and expect them to change between different environments, then those need to be parameterized in the `parameter.yml` file.
 - The **executing identity** of the deployment must have access to the connections, or the deployment will fail.
@@ -209,12 +209,15 @@
 
 - **Parameterization:**
     - Embedded items within the same workspace are automatically re-pointed to the new item in the target workspace.
+- **Capacity:** Org Apps can be deployed to [Power BI Pro workspaces without assigned capacity](https://learn.microsoft.com/en-us/power-bi/explore-reports/org-app-items#workspace-type-set-to-pro-fabric-trial-or-capacity). All item types in `item_type_in_scope` must support deployment without capacity; including a capacity-dependent type such as `Notebook` still requires assigned capacity and will fail deployment.
+- Include `OrgAppAudience` in `item_type_in_scope` to deploy the app's audiences.
 
 ## Org App Audience
 
 - **Parameterization:**
     - The parent Org App reference (`parentAppId`) and referenced content items are automatically re-pointed to the deployed items in the target workspace.
 - In Fabric, an Org App Audience is not a standalone item. However, during deployment, it is treated as such. Its source control files are located within a `.children` folder under the directory of the parent Org App.
+- **Capacity:** Like their parent Org App, audiences can be deployed to Power BI Pro workspaces without assigned capacity.
 
 ## Paginated Report
 

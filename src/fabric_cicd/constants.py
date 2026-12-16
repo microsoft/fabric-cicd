@@ -264,7 +264,13 @@ SHELL_ONLY_PUBLISH = [
 BULK_ITEM_COUNT_LIMIT = 1000
 
 # Items that do not require assigned capacity
-NO_ASSIGNED_CAPACITY_REQUIRED = [ItemType.SEMANTIC_MODEL.value, ItemType.REPORT.value, ItemType.PAGINATED_REPORT.value]
+NO_ASSIGNED_CAPACITY_REQUIRED = [
+    ItemType.SEMANTIC_MODEL.value,
+    ItemType.REPORT.value,
+    ItemType.PAGINATED_REPORT.value,
+    ItemType.ORG_APP.value,
+    ItemType.ORG_APP_AUDIENCE.value,
+]
 
 # Exclude Path Regex Patterns for filtering files during publish
 EXCLUDE_PATH_REGEX_MAPPING = {
@@ -287,6 +293,7 @@ API_FORMAT_MAPPING = {
 
 # REGEX Constants
 WORKSPACE_ID_REFERENCE_REGEX = r"\"?(default_lakehouse_workspace_id|workspaceId|workspace)\"?\s*[:=]\s*\"(.*?)\""
+DATAPIPELINE_GROUP_ID_REFERENCE_REGEX = rf'("groupId"\s*:\s*"){DEFAULT_GUID}(")'
 REFLEX_WORKSPACE_ID_REFERENCE_REGEX = (
     r'(\\"name\\":\\"workspaceId\\",\\"type\\":\\"string\\",\\"value\\":\\")'
     rf"{DEFAULT_GUID}"

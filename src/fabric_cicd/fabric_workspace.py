@@ -747,6 +747,14 @@ class FabricWorkspace:
             ),
             raw_file,
         )
+        # Replace groupId references to the default workspace ID GUID (all zeros) only in Data Pipelines
+        # (semantic model refresh activity)
+        if item_obj.type == ItemType.DATA_PIPELINE.value:
+            raw_file = re.sub(
+                constants.DATAPIPELINE_GROUP_ID_REFERENCE_REGEX,
+                rf"\g<1>{self.workspace_id}\g<2>",
+                raw_file,
+            )
         # For Reflex items, also replace default workspace IDs embedded in escaped action definitions
         if item_obj.type == ItemType.REFLEX.value:
             raw_file = re.sub(

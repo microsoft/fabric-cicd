@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix Refresh Semantic Model activity workspace references in Data Pipelines by replacing the default workspace ID (all zeros) in `groupId` with the target workspace ID
+time: 2026-12-13T11:50:37+02:00
+custom:
+  Issue: "1229"
+  Author: shirasassoon
+  AuthorLink: https://github.com/shirasassoon
+  IssueLink: https://github.com/microsoft/fabric-cicd/issues/1229
