@@ -30,7 +30,10 @@ from fabric_cicd._common._validate_input import (
     validate_shortcut_exclude_regex,
     validate_workspace_capacity,
 )
-from fabric_cicd._items._bulk_publish_utils import get_bulk_publish_fallback_reasons, validate_bulk_item_logical_ids
+from fabric_cicd._items._bulk_publish_utils import (
+    get_bulk_publish_fallback_reasons,
+    validate_bulk_publish,
+)
 from fabric_cicd.constants import FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
@@ -280,8 +283,8 @@ def publish_all_items(
         if reasons:
             logger.warning(f"Falling back to standard deployment. Reason: {'; '.join(reasons)}")
         else:
+            validate_bulk_publish(fabric_workspace_obj)
             fabric_workspace_obj.bulk_publish_enabled = True
-            validate_bulk_item_logical_ids(fabric_workspace_obj)
 
     # Validate plan selection after bulk eligibility is resolved, before any publishing
     if deployment_plan is not None:

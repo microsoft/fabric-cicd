@@ -31,6 +31,7 @@ from fabric_cicd._items._bulk_publish_utils import (
     get_bulk_publish_fallback_reasons,
     has_unfiltered_items_variable,
     validate_bulk_item_logical_ids,
+    validate_bulk_publish,
 )
 from fabric_cicd._items._deploymentplans import set_deployment_plan
 from fabric_cicd._items._mirroredazuredatabrickscatalog import MirroredAzureDatabricksCatalogPublisher
@@ -292,6 +293,23 @@ def test_bulk_logical_id_validation_checks_later_item_types(logical_id):
             validate_bulk_item_logical_ids(workspace)
     else:
         assert validate_bulk_item_logical_ids(workspace) is None
+
+
+def test_bulk_publish_validation_checks_logical_ids_before_source_pause(mocker):
+    """General bulk validation precedes Eventstream-specific validation."""
+    workspace = SimpleNamespace()
+    validations = mocker.Mock()
+    mocker.patch(
+        "fabric_cicd._items._bulk_publish_utils.validate_bulk_item_logical_ids",
+        side_effect=validations.logical_ids,
+    )
+    mocker.patch(
+        "fabric_cicd._items._bulk_publish_utils.validate_bulk_eventstream_source_pause",
+        side_effect=validations.source_pause,
+    )
+
+    assert validate_bulk_publish(workspace) is None
+    assert validations.mock_calls == [mocker.call.logical_ids(workspace), mocker.call.source_pause(workspace)]
 
 
 @pytest.mark.parametrize(
