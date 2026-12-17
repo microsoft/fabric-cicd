@@ -65,9 +65,11 @@ from fabric_cicd._parameter._utils import (
     parse_cross_workspace_item_variable,
     parse_dynamic_variable,
     parse_item_variable,
+    parse_tmdl_find_key,
     process_environment_key,
     process_input_path,
     replace_key_value,
+    replace_key_value_tmdl,
     replace_variables_in_parameter_file,
 )
 from fabric_cicd._parameter._utils import (
@@ -1345,13 +1347,13 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement for dev environment
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "dev-server.example.com"
         assert result_data["server"]["port"] == 8080  # Verify other values unchanged
 
         # Test successful replacement for prod environment
-        result = replace_key_value(mock_workspace, param_dict, test_json, "prod")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "prod")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "prod-server.example.com"
 
@@ -1364,7 +1366,7 @@ class TestParameterUtilities:
         }
 
         # Test when environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, test_json, "test")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "test")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "localhost"  # Original value unchanged
 
@@ -1387,14 +1389,14 @@ class TestParameterUtilities:
         json_content = '{"server": {"host": "localhost", "port": 8080}}'
 
         # Test successful replacement
-        result = replace_key_value(mock_workspace, param_dict, json_content, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, json_content, "dev")
 
         # Parse the JSON result and check the exact value (avoid substring sanitization issues)
         result_json = json.loads(result)
         assert result_json["server"]["host"] == "dev-server.example.com"
 
         # Test with environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, json_content, "test")
+        result, _ = replace_key_value(mock_workspace, param_dict, json_content, "test")
         result_json = json.loads(result)
         assert result_json["server"]["host"] == "localhost"
 
@@ -1434,7 +1436,7 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement with $items notation
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["id"] == "test-lakehouse-id-12345"
         assert result_data["lakehouse"]["endpoint"] == "placeholder-endpoint"  # Unchanged
@@ -1448,11 +1450,11 @@ class TestParameterUtilities:
             },
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["endpoint"] == "test-lakehouse.database.windows.net"
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "prod")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "prod")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["endpoint"] == "test-warehouse.database.windows.net"
 
@@ -1477,7 +1479,7 @@ class TestParameterUtilities:
             "replace_value": {"dev": True, "prod": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["enabled"] is True
 
@@ -1487,7 +1489,7 @@ class TestParameterUtilities:
             "replace_value": {"dev": 200, "prod": 300},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["count"] == 200
 
@@ -1500,7 +1502,7 @@ class TestParameterUtilities:
             },
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["lakehouse_id"] == "test-lakehouse-id-12345"
 
@@ -1517,13 +1519,13 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement for dev environment
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "dev-server.example.com"
         assert result_data["server"]["port"] == 8080  # Verify other values unchanged
 
         # Test successful replacement for prod environment
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "prod-server.example.com"
 
@@ -1539,7 +1541,7 @@ class TestParameterUtilities:
         }
 
         # Test when environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "test", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "test", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "localhost"  # Original value unchanged
 
@@ -1555,7 +1557,7 @@ server:
             "replace_value": {"dev": "dev-server.example.com"},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         # Unchanged content, including comments, since nothing matched
         assert result == test_yaml
 
@@ -1591,7 +1593,7 @@ for p in ["a", "b"]:
             "replace_value": {"dev": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, notebook, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, notebook, "dev", is_yaml=True)
         # Notebook is published unchanged: prologue and cell markers preserved
         assert result == notebook
 
@@ -1610,7 +1612,7 @@ for p in ["a", "b"]:
         param_dict = {"find_key": "$.server.host", "replace_value": {"dev": "test-server"}}
 
         # Empty YAML should return as-is
-        result = replace_key_value(mock_workspace, param_dict, empty_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, empty_yaml, "dev", is_yaml=True)
         assert result == empty_yaml
 
     def test_replace_key_value_yaml_nested_structure(self, mock_workspace):
@@ -1633,7 +1635,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 5, "prod": 20},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["dynamic_executor_allocation"]["max_executors"] == 5
         assert result_data["dynamic_executor_allocation"]["min_executors"] == 1  # Unchanged
@@ -1644,7 +1646,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 4, "prod": 16},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["driver_cores"] == 16
 
@@ -1677,7 +1679,7 @@ runtime_version: "1.2"
         }
 
         # Test successful replacement with $items notation
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["lakehouse"]["id"] == "test-lakehouse-id-12345"
         assert result_data["lakehouse"]["endpoint"] == "placeholder-endpoint"  # Unchanged
@@ -1700,7 +1702,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": True, "prod": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["enabled"] is True
 
@@ -1710,7 +1712,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 200, "prod": 300},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["count"] == 200
 
@@ -1720,7 +1722,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 0.8, "prod": 0.95},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["threshold"] == 0.8
 
@@ -2426,3 +2428,230 @@ class TestPathUtilities:
             assert validate_func(pattern, mock_log_func) is False, f"Pattern should be invalid: {pattern}"
             mock_log_func.assert_called_once()
             mock_log_func.reset_mock()
+
+
+class TestReplaceKeyValueTmdl:
+    """Tests for TMDL find_key parsing and replace_key_value_tmdl."""
+
+    @pytest.fixture
+    def tmdl_workspace(self):
+        mock_ws = mock.MagicMock()
+        mock_ws.environment = "PROD"
+        mock_ws.workspace_id = "prod-workspace-id"
+        mock_ws.workspace_items = {"Lakehouse": {"Sales": {"id": "lakehouse-prod-id"}}}
+        return mock_ws
+
+    @staticmethod
+    def _replace(workspace, find_key, value, content, **kwargs):
+        param_dict = {"find_key": find_key, "replace_value": {"PROD": value}}
+        return replace_key_value_tmdl(workspace, param_dict, content, "PROD", **kwargs)
+
+    EXPRESSIONS = (
+        'expression Server = "dev.sql" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
+        "\tlineageTag: 1a\n"
+        "\n"
+        "expression 'Database Name' =\n"
+        '\t\t"dev_db" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
+        "\tlineageTag: 2b\n"
+        "\n"
+        "expression RowLimit = ```\n"
+        '\t\t100 meta [IsParameterQuery=true, Type="Number", IsParameterQueryRequired=true]\n'
+        "\t\t```\n"
+        "\tlineageTag: 3c\n"
+        "\n"
+        'expression StartDate = #date(2024, 1, 1) meta [IsParameterQuery=true, Type="Date"]\n'
+        "\n"
+        'expression IsTest = true meta [IsParameterQuery=true, Type="Logical"]\n'
+        "\n"
+        "expression Helper =\n"
+        "\t\tlet\n"
+        '\t\t    Source = "dev.sql"\n'
+        "\t\tin\n"
+        "\t\t    Source\n"
+        "\tlineageTag: 4d\n"
+    )
+
+    @staticmethod
+    def _changed_lines(before, after):
+        return [(old, new) for old, new in zip(before.split("\n"), after.split("\n")) if old != new]
+
+    @pytest.mark.parametrize(
+        ("find_key", "expected"),
+        [
+            ("expression.Server", ("expression", "Server", [])),
+            ("expression.'Server Name'", ("expression", "Server Name", [])),
+            ("expression.'It''s.here'", ("expression", "It's.here", [])),
+            ("dataSource.'SQL/dev;db'.connectionString", ("dataSource", "SQL/dev;db", ["connectionString"])),
+            (
+                "dataSource.Src.connectionDetails.address.server",
+                ("dataSource", "Src", ["connectionDetails", "address", "server"]),
+            ),
+        ],
+    )
+    def test_parse_tmdl_find_key_valid(self, find_key, expected):
+        parsed = parse_tmdl_find_key(find_key)
+        assert (parsed.kind, parsed.name, parsed.properties) == expected
+
+    @pytest.mark.parametrize(
+        "find_key",
+        [
+            "expression",
+            "expression.",
+            "expression.Server.extra",
+            "expression.'Unclosed",
+            "dataSource.Src",
+            "dataSource.Src.",
+            "dataSource.Src.bad-segment",
+            "table.Sales",
+            "Server",
+            "$.server",
+        ],
+    )
+    def test_parse_tmdl_find_key_invalid(self, find_key):
+        assert parse_tmdl_find_key(find_key) is None
+
+    def test_same_line_value_with_quote_escaping(self, tmdl_workspace):
+        result, count = self._replace(tmdl_workspace, "expression.Server", 'prod"sql', self.EXPRESSIONS)
+        assert count == 1
+        assert self._changed_lines(self.EXPRESSIONS, result) == [
+            (
+                'expression Server = "dev.sql" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]',
+                'expression Server = "prod""sql" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]',
+            )
+        ]
+
+    def test_quoted_name_next_line_value(self, tmdl_workspace):
+        result, count = self._replace(tmdl_workspace, "expression.'Database Name'", "prod_db", self.EXPRESSIONS)
+        assert count == 1
+        assert self._changed_lines(self.EXPRESSIONS, result) == [
+            (
+                '\t\t"dev_db" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]',
+                '\t\t"prod_db" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]',
+            )
+        ]
+
+    def test_name_match_is_case_insensitive(self, tmdl_workspace):
+        _, count = self._replace(tmdl_workspace, "expression.server", "x", self.EXPRESSIONS)
+        assert count == 1
+
+    @pytest.mark.parametrize(
+        ("find_key", "value", "old", "new"),
+        [
+            ("expression.RowLimit", 500, "\t\t100 meta", "\t\t500 meta"),
+            ("expression.RowLimit", "250", "\t\t100 meta", "\t\t250 meta"),
+            ("expression.StartDate", "#date(2025, 6, 30)", "= #date(2024, 1, 1) meta", "= #date(2025, 6, 30) meta"),
+            ("expression.IsTest", False, "= true meta", "= false meta"),
+            ("expression.IsTest", "FALSE", "= true meta", "= false meta"),
+            ("expression.RowLimit", "abc", "\t\t100 meta", '\t\t"abc" meta'),
+            ("expression.Server", 42, '= "dev.sql" meta', '= "42" meta'),
+        ],
+    )
+    def test_value_formatting_by_type(self, tmdl_workspace, find_key, value, old, new):
+        result, count = self._replace(tmdl_workspace, find_key, value, self.EXPRESSIONS)
+        assert count == 1
+        changed = self._changed_lines(self.EXPRESSIONS, result)
+        assert len(changed) == 1
+        assert old in changed[0][0]
+        assert new in changed[0][1]
+
+    def test_non_parameter_expression_untouched(self, tmdl_workspace):
+        result, count = self._replace(tmdl_workspace, "expression.Helper", "prod.sql", self.EXPRESSIONS)
+        assert count == 0
+        assert result == self.EXPRESSIONS
+
+    def test_table_and_partition_content_untouched(self, tmdl_workspace):
+        table = (
+            "table Sales\n"
+            "\tlineageTag: 5e\n"
+            "\n"
+            "\tcolumn Server\n"
+            '\t\texpression = "dev.sql" meta [IsParameterQuery=true]\n'
+            "\n"
+            "\tpartition Sales = m\n"
+            "\t\tmode: import\n"
+            "\t\tsource =\n"
+            '\t\t\t\t"dev.sql" meta [IsParameterQuery=true]\n'
+        )
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", table)
+        assert count == 0
+        assert result == table
+
+    def test_crlf_and_bom_preserved(self, tmdl_workspace):
+        content = "\ufeff" + self.EXPRESSIONS.replace("\n", "\r\n")
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert count == 1
+        assert result == content.replace(
+            '"dev.sql" meta [IsParameterQuery=true, Type="Text"',
+            '"prod.sql" meta [IsParameterQuery=true, Type="Text"',
+            1,
+        )
+        assert result.startswith("\ufeffexpression Server")
+
+    def test_items_variable_resolved(self, tmdl_workspace):
+        with mock.patch(
+            "fabric_cicd._parameter._utils.extract_replace_value", return_value="lakehouse-prod-id"
+        ) as mock_extract:
+            result, count = self._replace(
+                tmdl_workspace, "expression.Server", "$items.Lakehouse.Sales.$id", self.EXPRESSIONS
+            )
+        mock_extract.assert_called_once_with(tmdl_workspace, "$items.Lakehouse.Sales.$id")
+        assert count == 1
+        assert 'expression Server = "lakehouse-prod-id" meta' in result
+
+    def test_environment_missing_returns_unchanged(self, tmdl_workspace):
+        param_dict = {"find_key": "expression.Server", "replace_value": {"DEV": "x"}}
+        result, count = replace_key_value_tmdl(tmdl_workspace, param_dict, self.EXPRESSIONS, "PROD")
+        assert (result, count) == (self.EXPRESSIONS, 0)
+
+    def test_count_only_does_not_modify_or_resolve(self, tmdl_workspace):
+        with mock.patch("fabric_cicd._parameter._utils.extract_replace_value") as mock_extract:
+            result, count = self._replace(
+                tmdl_workspace, "expression.Server", "$items.Lakehouse.Sales.$id", self.EXPRESSIONS, count_only=True
+            )
+        mock_extract.assert_not_called()
+        assert (result, count) == (self.EXPRESSIONS, 1)
+
+    def test_unsupported_value_type_raises(self, tmdl_workspace):
+        with pytest.raises(ValueError, match="Unsupported replace_value type"):
+            self._replace(tmdl_workspace, "expression.Server", ["a"], self.EXPRESSIONS)
+
+    def test_datasource_property_paths(self, tmdl_workspace):
+        content = (
+            "dataSource 'SQL/dev.sql;db'\n"
+            "\tconnectionString: Data Source=dev.sql;Initial Catalog=db\n"
+            "\tconnectionDetails\n"
+            "\t\tprotocol: tds\n"
+            "\t\taddress\n"
+            "\t\t\tserver: dev.sql\n"
+            "\t\t\tdatabase: db\n"
+            "\ttype: structured\n"
+            "\n"
+            "dataSource Other\n"
+            "\tconnectionDetails\n"
+            "\t\taddress\n"
+            "\t\t\tserver: other.sql\n"
+        )
+        result, count = self._replace(
+            tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionDetails.address.server", "prod.sql", content
+        )
+        assert count == 1
+        assert self._changed_lines(content, result) == [("\t\t\tserver: dev.sql", "\t\t\tserver: prod.sql")]
+
+        result, count = self._replace(
+            tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionString", "Data Source=prod.sql", content
+        )
+        assert count == 1
+        assert self._changed_lines(content, result) == [
+            ("\tconnectionString: Data Source=dev.sql;Initial Catalog=db", "\tconnectionString: Data Source=prod.sql")
+        ]
+
+        _, count = self._replace(tmdl_workspace, "dataSource.'SQL/dev.sql;db'.address.server", "x", content)
+        assert count == 0
+
+    def test_tab_indented_sample_files_parse(self, tmdl_workspace):
+        sample_dir = Path(__file__).parent.parent / "sample" / "workspace" / "ABC.SemanticModel" / "definition"
+        content = (sample_dir / "expressions.tmdl").read_text(encoding="utf-8")
+        assert "\n\t" in content
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert count == 1
+        assert len(self._changed_lines(content, result)) == 1
