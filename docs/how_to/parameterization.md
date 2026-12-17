@@ -103,18 +103,24 @@ Use `key_value_replace` to replace values by key or path, such as a notebook ID 
 | File format | `find_key` syntax |
 | --- | --- |
 | JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. |
-| TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [Semantic Models](#semantic-models). |
+| TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [TMDL paths](#tmdl-paths). |
 
-JSONPath expressions do not apply to `.tmdl` files, and TMDL paths apply only to `.tmdl` files. `.platform` files are excluded from parameterization.
+`.platform` files are excluded from parameterization.
+
+#### TMDL paths
+
+TMDL paths apply only to `.tmdl` files; JSONPath applies to JSON and YAML files. TMDL paths do not support Semantic Model definitions in `model.bim` (TMSL) format; use JSONPath for those files.
+
+- `expression.<Name>` targets a top-level Power Query parameter. Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified. The value may be on the same line as the expression name, on the next line, or inside a fenced code block.
+- `dataSource.<Name>.<property>[.<property>...]` targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`.
+
+Names containing spaces, dots, or other special characters must be single-quoted (for example, `expression.'Server Name'`). Use `''` to represent a literal single quote in a name. Name matching is case-insensitive, as in Power BI.
+
+**Value formatting:** If the current value is quoted text, the replacement is written as quoted text, with `"` escaped as `""`. Numbers, booleans (written as `true` or `false`), `null`, and `#...` literals such as `#date(2025, 1, 1)` are written as-is. Other text replacing an unquoted value is quoted. Data source properties retain their current quoting style.
 
 **Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
 
-**Choose how to handle matches.** Matches are counted per item across its applicable files:
-
-- **`lenient` (default):** No matches leave the item unchanged. Multiple matches are all replaced, and a warning is logged.
-- **`strict`:** Exactly one match is required. If there are zero or multiple matches, deployment stops before that item is published.
-
-See [`match_policy`](#match_policy) for details.
+**Match handling:** Choose lenient (default) or strict. See [`match_policy`](#match_policy) for how each handles matches.
 
 ```yaml
 key_value_replace:
@@ -1374,19 +1380,9 @@ find_replace:
 
 #### `key_value_replace` Parameterization Case
 
-**Case:** A Semantic Model in TMDL format defines Power Query parameters (e.g., `ServerName`, `DatabaseName`) in `definition/expressions.tmdl`. Their values must change for each target environment (PPE, PROD, etc.).
+**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `DatabaseName`) in `definition/expressions.tmdl`. Their values need to vary by target environment.
 
-**Solution:** Use `key_value_replace` with a TMDL path `find_key` to replace the parameter value by name. Only the parameter's literal is changed; the `meta [...]` record, lineage tags, annotations, and every other line are left untouched.
-
-**TMDL path vs JSONPath:** A `find_key` that starts with `$` is a JSONPath and applies to JSON/YAML files (such as `definition.pbism`). Any other `find_key` must be a TMDL path and applies only to `.tmdl` files:
-
-- `expression.<Name>` — a top-level Power Query parameter. Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are never modified. The value may be on the same line as the name, on the next line, or inside a ```` ``` ```` block.
-- `dataSource.<Name>.<property>[.<property>...]` — a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`.
-- Names containing spaces, dots, or other special characters must be single-quoted (e.g., `expression.'Server Name'`), with `''` for a literal single quote. Name matching is case-insensitive, as in Power BI.
-
-**Value formatting:** If the current value is a quoted text value, the new value is written as quoted text with `"` escaped as `""`. Numbers, booleans (written as `true`/`false`), `null`, and `#...` literals such as `#date(2025, 1, 1)` are written as-is. Other text values replacing an unquoted value are quoted. Data source properties keep the current quoting style.
-
-Model definitions in `model.bim` (TMSL) format are not supported by TMDL paths; use JSONPath for those files.
+**Solution:** Use `key_value_replace` with a TMDL path `find_key` to replace each parameter value by name. Only the parameter literal changes; metadata, lineage tags, annotations, and other lines remain untouched. See [TMDL paths](#tmdl-paths) for supported paths and value formatting.
 
 <span class="md-h4-nonanchor">parameter.yml file</span>
 
