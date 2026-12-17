@@ -96,13 +96,25 @@ find_replace:
 
 ### `key_value_replace`
 
-Provides the ability to perform key based replacement operations in JSON, YAML, and Semantic Model TMDL files. In JSON and YAML files, this will look for a specific key using a valid JSONPath expression and replace every found instance in every file. In `.tmdl` files, the `find_key` is a TMDL path that targets a Semantic Model parameter or data source property by name (see [Semantic Models](#semantic-models)). Specify the `find_key` and the `replace_value` for each environment (e.g., PPE, PROD). Optional fields, including `item_type`, `item_name`, and `file_path`, can be used as file filters for more fine-grained control over where the replacement occurs. Refer to https://jsonpath.com/ for a simple to use JSONPath evaluator.
+Use `key_value_replace` to replace values by key or path, such as a notebook ID in a Data Pipeline or a server name in a Semantic Model.
 
-Use `match_policy: strict` for replacements that must happen exactly once per targeted item. If the key matches nothing (for example, because a parameter was renamed) or matches more than once, deployment stops before that item is published. By default, no match leaves the item unchanged, and multiple matches are all replaced with a warning. See [`match_policy`](#match_policy) for details.
+**Choose a `find_key` based on the file format:**
 
-Note: A common use case for this parameter is to replace values in key/value file types like Data Pipeline, Schedule files, etc. The `key_value_replace` parameter automatically detects and processes any file containing valid JSON or YAML content, regardless of file extension (e.g., `.schedules` files). This does not apply to `.platform` files, which are intentionally excluded from parameterization to maintain item integrity. JSONPath keys are never applied to `.tmdl` files, and TMDL paths are only applied to `.tmdl` files.
+| File format | `find_key` syntax |
+| --- | --- |
+| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. |
+| TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [Semantic Models](#semantic-models). |
 
-The `replace_value` field supports the same dynamic replacement variables as `find_replace`, including `$items` and `$workspace` notation. See the **Dynamic Replacement** section under `find_replace` for details on supported variables and attributes.
+JSONPath expressions do not apply to `.tmdl` files, and TMDL paths apply only to `.tmdl` files. `.platform` files are excluded from parameterization.
+
+**Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
+
+**Choose how to handle matches.** Matches are counted per item across its applicable files:
+
+- **`lenient` (default):** No matches leave the item unchanged. Multiple matches are all replaced, and a warning is logged.
+- **`strict`:** Exactly one match is required. If there are zero or multiple matches, deployment stops before that item is published.
+
+See [`match_policy`](#match_policy) for details.
 
 ```yaml
 key_value_replace:
@@ -444,13 +456,18 @@ find_replace:
 
 #### `match_policy`
 
-- Only applicable to the `key_value_replace` parameter. Works with both JSONPath and TMDL `find_key` values.
-- Accepted values are `"lenient"` (default) and `"strict"` (case-insensitive).
-- Matches are counted per item, across all of the item's files that pass the entry's `item_type`, `item_name`, and `file_path` filters and that the `find_key` applies to (TMDL paths: `.tmdl` files; JSONPath: JSON/YAML files). Items with no such files are not counted. Entries without a `replace_value` for the target environment are skipped.
-- **`lenient`:** No matches are logged at debug level; more than one match logs a warning listing the matching files, and every match is replaced.
-- **`strict`:** Exactly one match is required. No matches, or more than one match, raises an error that names the entry, the `find_key`, the item, and (for multiple matches) the matching files. No replacement is made.
-- The check runs per item, just before that item is published, so the failing item is never deployed with a partially replaced definition. Items published earlier in the same run are not rolled back.
-- Pair `strict` with `item_name` or `file_path` so it only applies to the items you intend; without filters every published item with applicable files must contain exactly one match (a warning is logged during validation).
+Applies only to `key_value_replace` entries, with both JSONPath and TMDL `find_key` values. Policy names are case-insensitive.
+
+| Policy | No matches | One match | Multiple matches |
+| --- | --- | --- | --- |
+| `lenient` (default) | Log at debug level; leave the item unchanged | Replace the match | Log a warning listing the matching files; replace all matches |
+| `strict` | Raise an error; make no replacement | Replace the match | Raise an error listing the matching files; make no replacement |
+
+**How matches are counted.** Matches are counted per item across files that pass the entry's `item_type`, `item_name`, and `file_path` filters and support the `find_key` format (JSON or YAML for JSONPath; `.tmdl` for TMDL paths). Items with no applicable files and entries without a `replace_value` for the target environment are skipped.
+
+**When `strict` fails.** The check runs just before the item is published. The error identifies the entry, `find_key`, and item. The failing item is not published, and items published earlier in the same run are not rolled back.
+
+**Limit the scope of `strict`.** Use `item_name` or `file_path` to narrow where the rule applies. Without filters, every item being published that has applicable files must have exactly one match, and validation logs a warning.
 
 ```yaml
 key_value_replace:
