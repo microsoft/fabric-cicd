@@ -463,8 +463,10 @@ def test_workspace_id_replacement_in_python(patched_fabric_workspace, valid_work
             item_type_in_scope=["Notebook"],
         )
 
+    # Test the workspace ID replacement function
     result = workspace._replace_workspace_ids(python_content, create_test_item("Notebook"))
 
+    # Verify that the default workspace ID was replaced with the target workspace ID
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert valid_workspace_id in result
     assert 'workspaceId": "' + valid_workspace_id + '"' in result
@@ -510,6 +512,7 @@ def test_workspace_id_replacement_eventstream_json(patched_fabric_workspace, val
 
     result = workspace._replace_workspace_ids(eventstream_content, create_test_item("Eventstream"))
 
+    # Verify all three workspace IDs were replaced
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert result.count(f'"workspaceId": "{valid_workspace_id}"') == 3
 
@@ -535,6 +538,7 @@ configuration:
 
     result = workspace._replace_workspace_ids(yaml_content, create_test_item("Environment"))
 
+    # Verify all different property name formats are replaced
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert f'default_lakehouse_workspace_id: "{valid_workspace_id}"' in result
     assert f'workspaceId = "{valid_workspace_id}"' in result
@@ -564,6 +568,7 @@ def test_workspace_id_replacement_mixed_formats(patched_fabric_workspace, valid_
 
     result = workspace._replace_workspace_ids(mixed_content, create_test_item("DataPipeline"))
 
+    # Verify all formats are replaced correctly
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert f'"workspaceId": "{valid_workspace_id}"' in result
     assert f'"default_lakehouse_workspace_id": "{valid_workspace_id}"' in result
@@ -600,6 +605,7 @@ def test_workspace_id_replacement_whitespace_variations(
 
     result = workspace._replace_workspace_ids(whitespace_content, create_test_item("DataPipeline"))
 
+    # Verify all whitespace variations are handled
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert result.count(valid_workspace_id) == 4
 
@@ -608,6 +614,7 @@ def test_workspace_id_replacement_non_default_values_preserved(
     patched_fabric_workspace, valid_workspace_id, temp_workspace_dir
 ):
     """Test that non-default workspace IDs are NOT replaced (regression test)."""
+    # Use a different workspace ID that should not be replaced
     other_workspace_id = "12345678-1234-1234-1234-123456789012"
     content_with_other_id = f'''{{
     "properties": {{
@@ -639,10 +646,11 @@ def test_workspace_id_replacement_non_default_values_preserved(
 
     result = workspace._replace_workspace_ids(content_with_other_id, create_test_item("DataPipeline"))
 
+    # Verify only default workspace ID was replaced, other ID preserved
     assert "00000000-0000-0000-0000-000000000000" not in result
-    assert other_workspace_id in result
-    assert result.count(valid_workspace_id) == 1
-    assert result.count(other_workspace_id) == 1
+    assert other_workspace_id in result  # This should be preserved
+    assert result.count(valid_workspace_id) == 1  # Only one replacement
+    assert result.count(other_workspace_id) == 1  # Original preserved
 
 
 def test_workspace_id_replacement_edge_cases(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
