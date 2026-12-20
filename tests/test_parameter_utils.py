@@ -2473,7 +2473,7 @@ class TestReplaceKeyValueTmdl:
 
     @staticmethod
     def _changed_lines(before, after):
-        return [(old, new) for old, new in zip(before.split("\n"), after.split("\n")) if old != new]
+        return [(old, new) for old, new in zip(before.split("\n"), after.split("\n"), strict=False) if old != new]
 
     @pytest.mark.parametrize(
         ("find_key", "expected"),

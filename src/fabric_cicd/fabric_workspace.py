@@ -16,11 +16,7 @@ import dpath
 from azure.core.credentials import TokenCredential
 
 from fabric_cicd import constants
-from fabric_cicd._common._check_utils import (
-    check_regex,
-    check_valid_json_content,
-    check_valid_yaml_content,
-)
+from fabric_cicd._common._check_utils import check_regex
 from fabric_cicd._common._exceptions import (
     FailedPublishedItemStatusError,
     InputError,
@@ -637,126 +633,6 @@ class FabricWorkspace:
 
         return raw_file
 
-    def _apply_key_value_replace(
-        self, parameter_dict: dict, raw_file: str, file_path: Path, count_only: bool = False
-    ) -> tuple[str, Optional[int]]:
-        """
-        Applies a single key_value_replace entry to file content, routing by find_key type and file type.
-
-        TMDL paths (e.g. ``expression.<Name>``) apply only to ``.tmdl`` files; JSONPath keys (``$...``)
-        apply only to JSON content or YAML files.
-
-        Args:
-            parameter_dict: The key_value_replace parameter dictionary.
-            raw_file: The file content.
-            file_path: The path of the file.
-            count_only: When True, only count the matches and return the content unchanged.
-
-        Returns:
-            A tuple of the (possibly updated) content and the match count, or None when the entry does not apply to the file.
-        """
-        from fabric_cicd._parameter._utils import replace_key_value, replace_key_value_tmdl
-
-        file_suffix = Path(file_path).suffix.lower()
-        find_key = parameter_dict.get("find_key")
-        is_jsonpath = isinstance(find_key, str) and find_key.strip().startswith("$")
-
-        if file_suffix == ".tmdl":
-            if is_jsonpath:
-                return raw_file, None
-            return replace_key_value_tmdl(
-                self, parameter_dict, raw_file, self.environment, count_only=count_only, file_label=str(file_path)
-            )
-
-        if not is_jsonpath:
-            return raw_file, None
-
-        if check_valid_json_content(raw_file):
-            return replace_key_value(self, parameter_dict, raw_file, self.environment, count_only=count_only)
-
-        # Avoid treating content from non-YAML files as YAML
-        if file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(raw_file):
-            return replace_key_value(
-                self, parameter_dict, raw_file, self.environment, is_yaml=True, count_only=count_only
-            )
-
-        return raw_file, None
-
-    def _check_key_value_match_policy(self, item_obj: Item, files: list) -> None:
-        """
-        Enforces the key_value_replace ``match_policy`` for an item before its files are parameterized.
-
-        Matches are counted per entry across all of the item's files that pass the entry's filters.
-        With ``match_policy: strict`` zero or multiple matches raise a ParameterFileError; with the default
-        ``lenient`` policy zero matches are logged at debug level and multiple matches log a warning.
-
-        Args:
-            item_obj: The Item object being published.
-            files: The item files that will be parameterized.
-        """
-        from fabric_cicd._parameter._utils import check_replacement, extract_parameter_filters, process_environment_key
-
-        entries = self.environment_parameter.get("key_value_replace") or []
-        if not isinstance(entries, list):
-            return
-
-        multiple_entries = len(entries) > 1
-        for entry_num, parameter_dict in enumerate(entries, start=1):
-            replace_value = parameter_dict.get("replace_value")
-            if not isinstance(replace_value, dict):
-                continue
-            if self.environment not in process_environment_key(self.environment, dict(replace_value)):
-                continue
-
-            input_type, input_name, input_path = extract_parameter_filters(self, parameter_dict)
-            in_scope = False
-            matched_files: list[tuple[str, int]] = []
-            for file in files:
-                if not check_replacement(
-                    input_type, input_name, input_path, item_obj.type, item_obj.name, file.file_path
-                ):
-                    continue
-                _, count = self._apply_key_value_replace(parameter_dict, file.contents, file.file_path, count_only=True)
-                if count is None:
-                    continue
-                in_scope = True
-                if count:
-                    matched_files.append((file.relative_path, count))
-
-            if not in_scope:
-                continue
-
-            total = sum(count for _, count in matched_files)
-            if total == 1:
-                continue
-
-            find_key = parameter_dict.get("find_key")
-            entry_label = f"key_value_replace {entry_num}" if multiple_entries else "key_value_replace"
-            item_label = f"{item_obj.type} '{item_obj.name}'"
-            policy = str(parameter_dict.get("match_policy", "lenient")).lower()
-            files_detail = ", ".join(f"{path} ({count})" for path, count in matched_files)
-
-            if policy == "strict":
-                if total == 0:
-                    msg = (
-                        f"{entry_label} with match_policy 'strict': find_key '{find_key}' found no match in "
-                        f"{item_label}; expected exactly one"
-                    )
-                else:
-                    msg = (
-                        f"{entry_label} with match_policy 'strict': find_key '{find_key}' found {total} matches in "
-                        f"{item_label}; expected exactly one. Matching files: {files_detail}"
-                    )
-                raise ParameterFileError(msg, logger)
-
-            if total == 0:
-                logger.debug(f"{entry_label}: find_key '{find_key}' found no match in {item_label}")
-            else:
-                logger.warning(
-                    f"{entry_label}: find_key '{find_key}' found {total} matches in {item_label}; replacing all. "
-                    f"Matching files: {files_detail}"
-                )
-
     def _replace_parameters(self, file_obj: object, item_obj: object) -> str:
         """
         Replaces values found in parameter file with the chosen environment value. Handles two parameter dictionary structures.
@@ -766,6 +642,7 @@ class FabricWorkspace:
             item_obj: The Item object instance that provides the item type and item name.
         """
         from fabric_cicd._parameter._utils import (
+            apply_key_value_replace,
             check_replacement,
             extract_find_value,
             extract_parameter_filters,
@@ -787,7 +664,7 @@ class FabricWorkspace:
 
                 # Perform replacement if condition is met and the file type fits the find_key (TMDL, JSON or YAML)
                 if filter_match:
-                    raw_file, _ = self._apply_key_value_replace(parameter_dict, raw_file, file_path)
+                    raw_file, _ = apply_key_value_replace(self, parameter_dict, raw_file, file_path)
 
         if "find_replace" in self.environment_parameter:
             for parameter_dict in self.environment_parameter.get("find_replace"):
@@ -957,9 +834,12 @@ class FabricWorkspace:
         if shell_only_publish:
             combined_body = metadata_body
         else:
+            from fabric_cicd._parameter._utils import check_key_value_match_policy
+
             item_payload = []
             # Enforce key_value_replace match_policy across the files that will be parameterized
-            self._check_key_value_match_policy(
+            check_key_value_match_policy(
+                self,
                 item,
                 [
                     file
@@ -1183,7 +1063,10 @@ class FabricWorkspace:
 
         parts = []
         # Enforce key_value_replace match_policy across the files that will be parameterized
-        self._check_key_value_match_policy(
+        from fabric_cicd._parameter._utils import check_key_value_match_policy
+
+        check_key_value_match_policy(
+            self,
             item,
             [
                 file

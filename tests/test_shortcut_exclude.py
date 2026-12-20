@@ -22,6 +22,7 @@ def mock_fabric_workspace():
     workspace = MagicMock(spec=FabricWorkspace)
     workspace.base_api_url = "https://api.fabric.microsoft.com/v1"
     workspace.shortcut_exclude_regex = None
+    workspace.environment_parameter = {}
     workspace.endpoint = MagicMock()
 
     # Mock the endpoint invoke method to return empty shortcuts list

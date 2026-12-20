@@ -15,6 +15,7 @@ from fixtures.credentials import DummyTokenCredential
 from fabric_cicd import configure_fabric_fqdn
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
+from fabric_cicd._parameter._utils import check_key_value_match_policy
 from fabric_cicd.fabric_workspace import FabricWorkspace, constants
 
 
@@ -1066,7 +1067,7 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
     files = {f.name: f for f in item.item_files}
 
-    workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+    check_key_value_match_policy(workspace, item, _parameterizable_files(item))
 
     expressions_file = files["expressions.tmdl"]
     expressions_result = workspace._replace_parameters(expressions_file, item)
@@ -1113,11 +1114,11 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
     if expected_error is None:
-        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
         return
 
     with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
-        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
     message = str(exc_info.value)
     assert "expression.Server" in message
     assert "SemanticModel 'Sales'" in message
@@ -1155,8 +1156,8 @@ key_value_replace:
     )
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
-    with caplog.at_level("DEBUG", logger="fabric_cicd.fabric_workspace"):
-        workspace._check_key_value_match_policy(item, _parameterizable_files(item))
+    with caplog.at_level("DEBUG", logger="fabric_cicd._parameter._utils"):
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
     assert any(r.levelname == log_level and expected_log in r.getMessage() for r in caplog.records)
 
     for file in _parameterizable_files(item):
@@ -1183,7 +1184,7 @@ key_value_replace:
     )
     finance = workspace.repository_items["SemanticModel"]["Finance"]
 
-    workspace._check_key_value_match_policy(finance, _parameterizable_files(finance))
+    check_key_value_match_policy(workspace, finance, _parameterizable_files(finance))
 
 
 def test_key_value_replace_strict_failure_blocks_publish(

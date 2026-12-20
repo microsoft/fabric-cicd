@@ -22,7 +22,9 @@ from jsonpath_ng.ext import parse
 
 import fabric_cicd.constants as constants
 from fabric_cicd import FabricWorkspace
-from fabric_cicd._common._exceptions import InputError, ParsingError
+from fabric_cicd._common._check_utils import check_valid_json_content, check_valid_yaml_content
+from fabric_cicd._common._exceptions import InputError, ParameterFileError, ParsingError
+from fabric_cicd._common._item import Item
 from fabric_cicd.constants import ItemType
 
 logger = logging.getLogger(__name__)
@@ -836,7 +838,7 @@ def _split_tmdl_lines(content: str) -> tuple[list[str], list[str]]:
 
 def _join_tmdl_lines(bodies: list[str], endings: list[str]) -> str:
     """Rejoins line bodies and endings produced by _split_tmdl_lines."""
-    return "\n".join(body + ending for body, ending in zip(bodies, endings))
+    return "\n".join(body + ending for body, ending in zip(bodies, endings, strict=False))
 
 
 def _indent_width(line: str) -> int:
@@ -1046,6 +1048,113 @@ def replace_key_value_tmdl(
         return content, count
 
     return bom + _join_tmdl_lines(bodies, endings), count
+
+
+def apply_key_value_replace(
+    workspace_obj: FabricWorkspace,
+    param_dict: dict,
+    content: str,
+    file_path: Path,
+    count_only: bool = False,
+) -> tuple[str, Optional[int]]:
+    """Route a key_value_replace entry to the content handler matching its key and file format."""
+    file_suffix = Path(file_path).suffix.lower()
+    find_key = param_dict.get("find_key")
+    is_jsonpath = isinstance(find_key, str) and find_key.strip().startswith("$")
+
+    if file_suffix == ".tmdl":
+        if is_jsonpath:
+            return content, None
+        return replace_key_value_tmdl(
+            workspace_obj,
+            param_dict,
+            content,
+            workspace_obj.environment,
+            count_only=count_only,
+            file_label=str(file_path),
+        )
+
+    if not is_jsonpath:
+        return content, None
+
+    if check_valid_json_content(content):
+        return replace_key_value(workspace_obj, param_dict, content, workspace_obj.environment, count_only=count_only)
+
+    if file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(content):
+        return replace_key_value(
+            workspace_obj,
+            param_dict,
+            content,
+            workspace_obj.environment,
+            is_yaml=True,
+            count_only=count_only,
+        )
+
+    return content, None
+
+
+def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item, files: list) -> None:
+    """Enforce each key_value_replace match_policy across the applicable files of an item."""
+    entries = workspace_obj.environment_parameter.get("key_value_replace") or []
+    if not isinstance(entries, list):
+        return
+
+    multiple_entries = len(entries) > 1
+    for entry_num, parameter_dict in enumerate(entries, start=1):
+        replace_value = parameter_dict.get("replace_value")
+        if not isinstance(replace_value, dict):
+            continue
+        if workspace_obj.environment not in process_environment_key(workspace_obj.environment, dict(replace_value)):
+            continue
+
+        input_type, input_name, input_path = extract_parameter_filters(workspace_obj, parameter_dict)
+        in_scope = False
+        matched_files: list[tuple[str, int]] = []
+        for file in files:
+            if not check_replacement(input_type, input_name, input_path, item_obj.type, item_obj.name, file.file_path):
+                continue
+            _, count = apply_key_value_replace(
+                workspace_obj, parameter_dict, file.contents, file.file_path, count_only=True
+            )
+            if count is None:
+                continue
+            in_scope = True
+            if count:
+                matched_files.append((file.relative_path, count))
+
+        if not in_scope:
+            continue
+
+        total = sum(count for _, count in matched_files)
+        if total == 1:
+            continue
+
+        find_key = parameter_dict.get("find_key")
+        entry_label = f"key_value_replace {entry_num}" if multiple_entries else "key_value_replace"
+        item_label = f"{item_obj.type} '{item_obj.name}'"
+        policy = str(parameter_dict.get("match_policy", "lenient")).lower()
+        files_detail = ", ".join(f"{path} ({count})" for path, count in matched_files)
+
+        if policy == "strict":
+            if total == 0:
+                msg = (
+                    f"{entry_label} with match_policy 'strict': find_key '{find_key}' found no match in "
+                    f"{item_label}; expected exactly one"
+                )
+            else:
+                msg = (
+                    f"{entry_label} with match_policy 'strict': find_key '{find_key}' found {total} matches in "
+                    f"{item_label}; expected exactly one. Matching files: {files_detail}"
+                )
+            raise ParameterFileError(msg, logger)
+
+        if total == 0:
+            logger.debug(f"{entry_label}: find_key '{find_key}' found no match in {item_label}")
+        else:
+            logger.warning(
+                f"{entry_label}: find_key '{find_key}' found {total} matches in {item_label}; replacing all. "
+                f"Matching files: {files_detail}"
+            )
 
 
 def replace_variables_in_parameter_file(raw_file: str) -> str:
