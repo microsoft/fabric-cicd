@@ -49,6 +49,7 @@ def temp_repository():
 
 
 from fabric_cicd._common._exceptions import InputError, ParsingError
+from fabric_cicd._parameter._tmdl import parse_tmdl_find_key, replace_key_value_tmdl
 from fabric_cicd._parameter._utils import (
     ParsedDynamicVariable,
     _check_parameter_structure,
@@ -65,11 +66,9 @@ from fabric_cicd._parameter._utils import (
     parse_cross_workspace_item_variable,
     parse_dynamic_variable,
     parse_item_variable,
-    parse_tmdl_find_key,
     process_environment_key,
     process_input_path,
     replace_key_value,
-    replace_key_value_tmdl,
     replace_variables_in_parameter_file,
 )
 from fabric_cicd._parameter._utils import (

@@ -25,6 +25,7 @@ from fabric_cicd import FabricWorkspace
 from fabric_cicd._common._check_utils import check_valid_json_content, check_valid_yaml_content
 from fabric_cicd._common._exceptions import InputError, ParameterFileError, ParsingError
 from fabric_cicd._common._item import Item
+from fabric_cicd._parameter._tmdl import replace_key_value_tmdl
 from fabric_cicd.constants import ItemType
 
 logger = logging.getLogger(__name__)
@@ -115,21 +116,17 @@ def extract_find_value(
 
     # Resolve dynamic replacement variable in find_value if present
     if find_value.startswith("$") and workspace_obj is not None:
-        # $items.* is never valid in find_value — it resolves to target-env IDs that can't exist in source files
         if find_value.startswith("$items."):
             msg = constants.PARAMETER_MSGS["unsupported_find_value_variable"].format(find_value)
             raise InputError(msg, logger)
 
-        # Delegate to the shared variable resolution logic (same as replace_value)
         find_value_var = find_value
         find_value = extract_replace_value(workspace_obj, find_value)
         logger.debug(f"Resolved variable {find_value_var} in find_value to: {find_value}")
-
         # Guard against empty resolved value — prevents "" in file_content (always True) causing file corruption
         if not find_value:
             return {"pattern": "", "is_regex": False, "has_matches": False, "ignore_case": ignore_case}
 
-    # Regex find_value
     if is_regex:
         try:
             compiled = re.compile(find_value, flags)
@@ -139,14 +136,12 @@ def extract_find_value(
 
         # Validate structure (to catch bad patterns early)
         _validate_regex_structure(compiled, find_value)
-
         # If file excluded by filters, do not search — return no-match but keep validation
         if not filter_match:
             return {"pattern": find_value, "is_regex": True, "has_matches": False, "ignore_case": ignore_case}
 
         matches = list(re.finditer(compiled, file_content))
         _validate_regex_pattern(matches, find_value)
-
         return {"pattern": find_value, "is_regex": True, "has_matches": bool(matches), "ignore_case": ignore_case}
 
     # Non-regex find_value
@@ -194,7 +189,6 @@ def extract_replace_value(workspace_obj: FabricWorkspace, replace_value: str, ge
 
     # Parse and validate the dynamic variable to determine its kind and components
     parsed_variable = parse_dynamic_variable(replace_value)
-
     # Workspace and cross-workspace item variables are resolved through the workspace path
     if parsed_variable.kind == "workspace" or parsed_variable.workspace_name is not None:
         if get_dataflow_name:
@@ -230,24 +224,15 @@ def parse_dynamic_variable(variable: str) -> ParsedDynamicVariable:
     # $items.<type>.<name>.$<attribute>
     if variable.startswith(constants.ITEM_VARIABLE_PREFIX):
         item_type, item_name, attribute = parse_item_variable(variable)
-        return ParsedDynamicVariable(
-            kind="item",
-            item_type=item_type,
-            item_name=item_name,
-            attribute=attribute,
-        )
+        return ParsedDynamicVariable(kind="item", item_type=item_type, item_name=item_name, attribute=attribute)
 
     # All $workspace-prefixed forms
     if variable.startswith(constants.WORKSPACE_VARIABLE_PREFIX):
         # Fixed current workspace attributes, such as $workspace.$id
         if variable in constants.WORKSPACE_VARIABLE_ATTRIBUTES:
-            return ParsedDynamicVariable(
-                kind="workspace",
-                attribute=constants.WORKSPACE_VARIABLE_ATTRIBUTES[variable],
-            )
+            return ParsedDynamicVariable(kind="workspace", attribute=constants.WORKSPACE_VARIABLE_ATTRIBUTES[variable])
 
         var_string = variable.removeprefix(constants.WORKSPACE_VARIABLE_PREFIX)
-
         # Parse cross-workspace item variables and validate workspace name exists before the .$items. segment.
         if (
             var_string.startswith(constants.ITEM_VARIABLE_PREFIX)
@@ -262,14 +247,14 @@ def parse_dynamic_variable(variable: str) -> ParsedDynamicVariable:
                 attribute=attribute,
             )
 
-        # Check for unsupported current-workspace syntax (e.g., $workspace.$unknown, $workspace.$items)
+        # Check for unsupported current-workspace syntax (e.g. $workspace.$unknown, $workspace.$items)
         if var_string.startswith("$"):
             msg = constants.DYNAMIC_VARIABLE_MSGS["workspace_current_syntax"].format(
                 variable, constants.WORKSPACE_VARIABLES_FIXED
             )
             raise ParsingError(msg, logger)
 
-        # Check for unsupported attribute on a named workspace (e.g., $workspace.<name>.$unknown)
+        # Check for unsupported attribute on a named workspace (e.g. $workspace.<name>.$unknown)
         if ".$" in var_string and not var_string.endswith(".$id"):
             attribute = var_string.rsplit(".$", 1)[1]
             msg = constants.DYNAMIC_VARIABLE_MSGS["workspace_attribute"].format(attribute)
@@ -331,7 +316,6 @@ def parse_cross_workspace_item_variable(variable: str) -> tuple[str, str, str, s
 
     items_info, attribute = items_part.rsplit(".$", 1)
     attribute = _validate_and_normalize_item_variable_attribute(variable, attribute, expected_format)
-
     # Extract and validate the item type and name from the items part
     item_type, item_name = _extract_item_variable_components(variable, items_info)
 
@@ -711,343 +695,6 @@ def replace_key_value(
 
     updated = yaml.dump(data, default_flow_style=False, allow_unicode=True) if is_yaml else json.dumps(data)
     return updated, len(matches)
-
-
-"""Functions to replace parameter values in Semantic Model TMDL files"""
-
-_TMDL_NAME_PATTERN = r"'(?:[^']|'')*'|[^'.\s][^'.]*"
-_TMDL_PROPERTY_SEGMENT_REGEX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TMDL_DECLARATION_NAME_PATTERN = r"(?P<name>'(?:[^']|'')*'|[^'=\s][^'=]*?)"
-_TMDL_EXPRESSION_DECLARATION_REGEX = re.compile(
-    rf"^expression[ \t]+{_TMDL_DECLARATION_NAME_PATTERN}[ \t]*=(?P<rest>.*)$", re.IGNORECASE
-)
-_TMDL_DATASOURCE_DECLARATION_REGEX = re.compile(
-    r"^dataSource[ \t]+(?P<name>'(?:[^']|'')*'|[^'\s][^']*?)[ \t]*$", re.IGNORECASE
-)
-_M_LITERAL_PATTERN = r'"(?:[^"]|"")*"|#[A-Za-z]+[ \t]*\([^()]*\)|[^\s\[\]"]+'
-_M_PARAMETER_VALUE_REGEX = re.compile(rf"[ \t]*(?P<literal>{_M_LITERAL_PATTERN})[ \t]+meta[ \t]*\[", re.IGNORECASE)
-_M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\bIsParameterQuery[ \t]*=[ \t]*true\b", re.IGNORECASE)
-_TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
-
-
-@dataclass
-class TmdlFindKey:
-    """A parsed TMDL ``find_key`` path (``expression.<Name>`` or ``dataSource.<Name>.<property>[.<property>...]``)."""
-
-    kind: str
-    name: str
-    properties: list[str]
-
-
-def _unquote_tmdl_name(name: str) -> str:
-    """Removes TMDL single-quote delimiters from a name and unescapes doubled single quotes."""
-    name = name.strip()
-    if len(name) >= 2 and name.startswith("'") and name.endswith("'"):
-        return name[1:-1].replace("''", "'")
-    return name
-
-
-def parse_tmdl_find_key(find_key: str) -> Optional[TmdlFindKey]:
-    """
-    Parses a TMDL ``find_key`` path used by key_value_replace.
-
-    Supported formats:
-        - ``expression.<Name>``
-        - ``dataSource.<Name>.<property>[.<property>...]``
-
-    Names may be single-quoted (e.g. ``expression.'Server Name'``) with ``''`` as an escaped quote.
-
-    Returns:
-        The parsed TmdlFindKey, or None when the value is not a valid TMDL path.
-    """
-    if not isinstance(find_key, str):
-        return None
-
-    match = re.match(
-        rf"^(?P<kind>expression|dataSource)\.(?P<name>{_TMDL_NAME_PATTERN})(?P<rest>.*)$", find_key.strip()
-    )
-    if not match:
-        return None
-
-    kind = "expression" if match.group("kind") == "expression" else "dataSource"
-    raw_name = match.group("name")
-    name = _unquote_tmdl_name(raw_name)
-    if not name.strip():
-        return None
-
-    rest = match.group("rest")
-    if kind == "expression":
-        return TmdlFindKey(kind, name, []) if rest == "" else None
-
-    # dataSource keys require at least one property segment
-    if not rest.startswith("."):
-        return None
-    properties = rest[1:].split(".")
-    if not all(_TMDL_PROPERTY_SEGMENT_REGEX.fullmatch(segment) for segment in properties):
-        return None
-
-    return TmdlFindKey(kind, name, properties)
-
-
-def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strings: bool) -> str:
-    """
-    Formats a replacement value for TMDL based on its type and the current literal.
-
-    - A quoted current value always gets a quoted new value with ``"`` escaped as ``""``.
-    - Booleans (lowercased), numbers, ``null`` and ``#...`` literals are written raw.
-    - Other strings are quoted when ``quote_bare_strings`` is True (M expressions), otherwise written raw.
-    """
-    if isinstance(new_value, (dict, list)):
-        msg = f"Unsupported replace_value type '{type(new_value).__name__}' for a TMDL find_key; use a scalar value"
-        raise ValueError(msg)
-
-    if new_value is None:
-        text = "null"
-    elif isinstance(new_value, bool):
-        text = "true" if new_value else "false"
-    else:
-        text = str(new_value)
-
-    if current_literal.startswith('"'):
-        return '"' + text.replace('"', '""') + '"'
-
-    if new_value is None or isinstance(new_value, (bool, int, float)):
-        return text
-
-    if text.lower() in ("true", "false", "null"):
-        return text.lower()
-    if text.startswith("#") or _TMDL_NUMBER_REGEX.fullmatch(text) or not quote_bare_strings:
-        return text
-
-    return '"' + text.replace('"', '""') + '"'
-
-
-def _split_tmdl_lines(content: str) -> tuple[list[str], list[str]]:
-    """Splits content on LF into line bodies and their line-ending suffixes (CR or empty) to preserve CRLF."""
-    raw_lines = content.split("\n")
-    bodies, endings = [], []
-    for raw in raw_lines:
-        if raw.endswith("\r"):
-            bodies.append(raw[:-1])
-            endings.append("\r")
-        else:
-            bodies.append(raw)
-            endings.append("")
-    return bodies, endings
-
-
-def _join_tmdl_lines(bodies: list[str], endings: list[str]) -> str:
-    """Rejoins line bodies and endings produced by _split_tmdl_lines."""
-    return "\n".join(body + ending for body, ending in zip(bodies, endings, strict=False))
-
-
-def _indent_width(line: str) -> int:
-    """Returns the number of leading whitespace characters in a line."""
-    return len(line) - len(line.lstrip(" \t"))
-
-
-def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: int) -> Optional[tuple[int, re.Match]]:
-    """
-    Locates the parameter literal of a TMDL expression declared on ``decl_index``.
-
-    Handles values on the same line as the declaration, on the next (indented) line(s),
-    and inside a triple-backtick block.
-
-    Returns:
-        A tuple of (line index, literal match) when the expression is a parameter query, otherwise None.
-    """
-    decl_line = bodies[decl_index]
-    rest = decl_line[rest_start:]
-    candidates: list[tuple[int, int]] = []
-
-    stripped_rest = rest.strip()
-    if stripped_rest and not stripped_rest.startswith("```"):
-        # Value on the same line as the declaration
-        candidates.append((decl_index, rest_start))
-        body_end = decl_index + 1
-    else:
-        fenced = stripped_rest.startswith("```")
-        if fenced and stripped_rest != "```":
-            candidates.append((decl_index, rest_start + rest.index("```") + 3))
-
-        body_indent = None
-        body_end = decl_index + 1
-        for index in range(decl_index + 1, len(bodies)):
-            line = bodies[index]
-            if fenced:
-                if line.strip() == "```":
-                    body_end = index
-                    break
-            elif line.strip():
-                indent = _indent_width(line)
-                if indent == 0:
-                    break
-                if body_indent is None:
-                    body_indent = indent
-                elif indent < body_indent:
-                    break
-            candidates.append((index, 0))
-            body_end = index + 1
-
-    for line_index, start in candidates:
-        match = _M_PARAMETER_VALUE_REGEX.match(bodies[line_index], start)
-        if not match:
-            continue
-        # The meta record follows the literal and may continue on subsequent body lines
-        meta_text = bodies[line_index][match.end() - 1 :] + "\n" + "\n".join(bodies[line_index + 1 : body_end])
-        meta_text = meta_text.split("]", 1)[0]
-        if _M_IS_PARAMETER_QUERY_REGEX.search(meta_text):
-            return line_index, match
-        return None
-
-    return None
-
-
-def _replace_tmdl_expression(
-    bodies: list[str], key: TmdlFindKey, new_value: object, count_only: bool, file_label: str
-) -> int:
-    """Replaces the literal of top-level parameter expressions named ``key.name``. Returns the match count."""
-    count = 0
-    for index, line in enumerate(bodies):
-        decl = _TMDL_EXPRESSION_DECLARATION_REGEX.match(line)
-        if not decl or _unquote_tmdl_name(decl.group("name")).lower() != key.name.lower():
-            continue
-
-        found = _find_tmdl_expression_value(bodies, index, decl.start("rest"))
-        if found is None:
-            logger.debug(
-                f"TMDL expression '{key.name}' in {file_label} is not a parameter query (IsParameterQuery=true); skipping"
-            )
-            continue
-
-        count += 1
-        if count_only:
-            continue
-
-        line_index, match = found
-        current = match.group("literal")
-        formatted = _format_tmdl_value(new_value, current, quote_bare_strings=True)
-        target = bodies[line_index]
-        bodies[line_index] = target[: match.start("literal")] + formatted + target[match.end("literal") :]
-        logger.debug(f"Replacing TMDL expression '{key.name}' value {current} with {formatted} in {file_label}")
-
-    return count
-
-
-def _direct_children(bodies: list[str], start: int, end: int, parent_indent: int) -> list[tuple[int, int]]:
-    """Returns (line index, indent) for the direct child lines of a TMDL block spanning ``bodies[start:end]``."""
-    child_indents = [_indent_width(bodies[i]) for i in range(start, end) if bodies[i].strip()]
-    direct_indent = min((indent for indent in child_indents if indent > parent_indent), default=None)
-    if direct_indent is None:
-        return []
-    return [
-        (i, direct_indent) for i in range(start, end) if bodies[i].strip() and _indent_width(bodies[i]) == direct_indent
-    ]
-
-
-def _replace_tmdl_datasource(
-    bodies: list[str], key: TmdlFindKey, new_value: object, count_only: bool, file_label: str
-) -> int:
-    """Replaces a scalar property value under a top-level ``dataSource`` declaration. Returns the match count."""
-    count = 0
-    for index, line in enumerate(bodies):
-        decl = _TMDL_DATASOURCE_DECLARATION_REGEX.match(line)
-        if not decl or _unquote_tmdl_name(decl.group("name")).lower() != key.name.lower():
-            continue
-
-        # Scope of the dataSource block: following lines until the next top-level declaration
-        scope_end = index + 1
-        while scope_end < len(bodies) and (not bodies[scope_end].strip() or _indent_width(bodies[scope_end]) > 0):
-            scope_end += 1
-        scopes = [(index + 1, scope_end, 0)]
-
-        # Walk nested property blocks for all but the final segment
-        for segment in key.properties[:-1]:
-            segment_regex = re.compile(rf"[ \t]+{re.escape(segment)}[ \t]*:?[ \t]*", re.IGNORECASE)
-            next_scopes = []
-            for start, end, parent_indent in scopes:
-                for child, child_indent in _direct_children(bodies, start, end, parent_indent):
-                    if segment_regex.fullmatch(bodies[child]):
-                        child_end = child + 1
-                        while child_end < end and (
-                            not bodies[child_end].strip() or _indent_width(bodies[child_end]) > child_indent
-                        ):
-                            child_end += 1
-                        next_scopes.append((child + 1, child_end, child_indent))
-            scopes = next_scopes
-
-        prop_regex = re.compile(
-            rf"^[ \t]+{re.escape(key.properties[-1])}[ \t]*:[ \t]*(?P<value>\S(?:.*\S)?)[ \t]*$", re.IGNORECASE
-        )
-        for start, end, parent_indent in scopes:
-            for child, _ in _direct_children(bodies, start, end, parent_indent):
-                child_line = bodies[child]
-                prop_match = prop_regex.match(child_line)
-                if not prop_match:
-                    continue
-                count += 1
-                if count_only:
-                    continue
-                current = prop_match.group("value")
-                formatted = _format_tmdl_value(new_value, current, quote_bare_strings=False)
-                bodies[child] = (
-                    child_line[: prop_match.start("value")] + formatted + child_line[prop_match.end("value") :]
-                )
-                logger.debug(
-                    f"Replacing TMDL dataSource '{key.name}' property '{'.'.join(key.properties)}' in {file_label}"
-                )
-
-    return count
-
-
-def replace_key_value_tmdl(
-    workspace_obj: FabricWorkspace,
-    param_dict: dict,
-    content: str,
-    env: str,
-    count_only: bool = False,
-    file_label: str = "TMDL file",
-) -> tuple[str, int]:
-    """
-    Replaces Semantic Model parameter values in TMDL content using a TMDL ``find_key`` path.
-
-    Only the matched literal is changed; every other line (including line endings) is preserved byte-for-byte.
-
-    Args:
-        workspace_obj: The FabricWorkspace object.
-        param_dict: The key_value_replace parameter dictionary.
-        content: The TMDL file content.
-        env: The target environment.
-        count_only: When True, only count the matches and return the content unchanged.
-        file_label: A label for the file used in log messages.
-
-    Returns:
-        A tuple of the (possibly updated) content and the number of matches found for the target environment.
-    """
-    key = parse_tmdl_find_key(param_dict.get("find_key"))
-    if key is None:
-        return content, 0
-
-    replace_value_dict = process_environment_key(workspace_obj.environment, param_dict["replace_value"])
-    if env not in replace_value_dict:
-        return content, 0
-
-    new_value = None
-    if not count_only:
-        new_value = replace_value_dict[env]
-        if isinstance(new_value, str):
-            new_value = extract_replace_value(workspace_obj, new_value)
-
-    # Set aside a UTF-8 BOM so top-level declarations on the first line are matched
-    bom = "\ufeff" if content.startswith("\ufeff") else ""
-    bodies, endings = _split_tmdl_lines(content[len(bom) :])
-    replacer = _replace_tmdl_expression if key.kind == "expression" else _replace_tmdl_datasource
-    count = replacer(bodies, key, new_value, count_only, file_label)
-
-    if count_only or count == 0:
-        return content, count
-
-    return bom + _join_tmdl_lines(bodies, endings), count
 
 
 def apply_key_value_replace(
