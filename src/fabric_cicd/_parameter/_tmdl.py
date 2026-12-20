@@ -15,7 +15,9 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# TMDL syntax patterns
 _TMDL_NAME_PATTERN = r"'(?:[^']|'')*'|[^'.\s][^'.]*"
+_TMDL_FIND_KEY_REGEX = re.compile(rf"^(?P<kind>expression|dataSource)\.(?P<name>{_TMDL_NAME_PATTERN})(?P<rest>.*)$")
 _TMDL_PROPERTY_SEGMENT_REGEX = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TMDL_DECLARATION_NAME_PATTERN = r"(?P<name>'(?:[^']|'')*'|[^'=\s][^'=]*?)"
 _TMDL_EXPRESSION_DECLARATION_REGEX = re.compile(
@@ -32,11 +34,20 @@ _TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
 
 @dataclass
 class TmdlFindKey:
-    """A parsed TMDL ``find_key`` path (``expression.<Name>`` or ``dataSource.<Name>.<property>[.<property>...]``)."""
+    """A parsed TMDL ``find_key`` path.
+
+    Attributes:
+        kind: TMDL object kind: ``expression`` or ``dataSource``.
+        name: Unquoted object name, with escaped single quotes unescaped.
+        properties: Data-source property path segments; empty for expressions.
+    """
 
     kind: str
     name: str
     properties: list[str]
+
+
+# Find-key parsing
 
 
 def _unquote_tmdl_name(name: str) -> str:
@@ -60,12 +71,8 @@ def parse_tmdl_find_key(find_key: str) -> Optional[TmdlFindKey]:
     Returns:
         The parsed TmdlFindKey, or None when the value is not a valid TMDL path.
     """
-    if not isinstance(find_key, str):
-        return None
-
-    match = re.match(
-        rf"^(?P<kind>expression|dataSource)\.(?P<name>{_TMDL_NAME_PATTERN})(?P<rest>.*)$", find_key.strip()
-    )
+    # Capture the object kind and name; validate any remaining path suffix below
+    match = _TMDL_FIND_KEY_REGEX.match(find_key.strip())
     if not match:
         return None
 
@@ -75,6 +82,7 @@ def parse_tmdl_find_key(find_key: str) -> Optional[TmdlFindKey]:
         return None
 
     rest = match.group("rest")
+    # Expressions are terminal paths; only data sources can have property segments
     if kind == "expression":
         return TmdlFindKey(kind, name, []) if rest == "" else None
 
@@ -86,6 +94,9 @@ def parse_tmdl_find_key(find_key: str) -> Optional[TmdlFindKey]:
         return None
 
     return TmdlFindKey(kind, name, properties)
+
+
+# Format replacement literals and preserve original line endings
 
 
 def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strings: bool) -> str:
@@ -145,6 +156,9 @@ def _indent_width(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+# Expression parameter handling
+
+
 def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: int) -> Optional[tuple[int, re.Match]]:
     """
     Locates the parameter literal of a TMDL expression declared on ``decl_index``.
@@ -165,6 +179,7 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
         candidates.append((decl_index, rest_start))
         body_end = decl_index + 1
     else:
+        # Multiline expressions end at the closing fence or the next dedented declaration
         fenced = stripped_rest.startswith("```")
         if fenced and stripped_rest != "```":
             candidates.append((decl_index, rest_start + rest.index("```") + 3))
@@ -233,6 +248,9 @@ def _replace_tmdl_expression(
     return count
 
 
+# Data-source property handling
+
+
 def _direct_children(bodies: list[str], start: int, end: int, parent_indent: int) -> list[tuple[int, int]]:
     """Returns (line index, indent) for the direct child lines of a TMDL block spanning ``bodies[start:end]``."""
     child_indents = [_indent_width(bodies[i]) for i in range(start, end) if bodies[i].strip()]
@@ -299,11 +317,13 @@ def _replace_tmdl_datasource(
     return count
 
 
+# Parameter replacement entry point
+
+
 def replace_key_value_tmdl(
     workspace_obj: FabricWorkspace,
     param_dict: dict,
     content: str,
-    env: str,
     count_only: bool = False,
     file_label: str = "TMDL file",
 ) -> tuple[str, int]:
@@ -316,7 +336,6 @@ def replace_key_value_tmdl(
         workspace_obj: The FabricWorkspace object.
         param_dict: The key_value_replace parameter dictionary.
         content: The TMDL file content.
-        env: The target environment.
         count_only: When True, only count the matches and return the content unchanged.
         file_label: A label for the file used in log messages.
 
@@ -330,12 +349,13 @@ def replace_key_value_tmdl(
         return content, 0
 
     replace_value_dict = process_environment_key(workspace_obj.environment, param_dict["replace_value"])
-    if env not in replace_value_dict:
+    if workspace_obj.environment not in replace_value_dict:
         return content, 0
 
     new_value = None
     if not count_only:
-        new_value = replace_value_dict[env]
+        # Counting only must not resolve dynamic values or prepare a replacement
+        new_value = replace_value_dict[workspace_obj.environment]
         if isinstance(new_value, str):
             new_value = extract_replace_value(workspace_obj, new_value)
 

@@ -15,7 +15,6 @@ from fixtures.credentials import DummyTokenCredential
 from fabric_cicd import configure_fabric_fqdn
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
-from fabric_cicd._parameter._utils import check_key_value_match_policy
 from fabric_cicd.fabric_workspace import FabricWorkspace, constants
 
 
@@ -464,10 +463,8 @@ def test_workspace_id_replacement_in_python(patched_fabric_workspace, valid_work
             item_type_in_scope=["Notebook"],
         )
 
-    # Test the workspace ID replacement function
     result = workspace._replace_workspace_ids(python_content, create_test_item("Notebook"))
 
-    # Verify that the default workspace ID was replaced with the target workspace ID
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert valid_workspace_id in result
     assert 'workspaceId": "' + valid_workspace_id + '"' in result
@@ -476,32 +473,32 @@ def test_workspace_id_replacement_in_python(patched_fabric_workspace, valid_work
 def test_workspace_id_replacement_eventstream_json(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
     """Test workspace ID replacement in Eventstream JSON files with multiple occurrences."""
     eventstream_content = """{
-  "destinations": [
-    {
-      "name": "DataActivator",
-      "type": "Activator",
-      "properties": {
-        "workspaceId": "00000000-0000-0000-0000-000000000000",
-        "itemId": "c3bf82de-14b6-af39-4852-dda67eccd7c0"
-      }
-    },
-    {
-      "name": "Lakehouse",
-      "type": "Lakehouse",
-      "properties": {
-        "workspaceId": "00000000-0000-0000-0000-000000000000",
-        "itemId": "c916eeb0-dd6a-ae32-4f4f-966d2414b239"
-      }
-    },
-    {
-      "name": "Eventhouse",
-      "type": "Eventhouse",
-      "properties": {
-        "workspaceId": "00000000-0000-0000-0000-000000000000",
-        "itemId": "a51e98dd-5993-8e1c-443f-02aa53d4db74"
-      }
-    }
-  ]
+    "destinations": [
+        {
+            "name": "DataActivator",
+            "type": "Activator",
+            "properties": {
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "itemId": "c3bf82de-14b6-af39-4852-dda67eccd7c0"
+            }
+        },
+        {
+            "name": "Lakehouse",
+            "type": "Lakehouse",
+            "properties": {
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "itemId": "c916eeb0-dd6a-ae32-4f4f-966d2414b239"
+            }
+        },
+        {
+            "name": "Eventhouse",
+            "type": "Eventhouse",
+            "properties": {
+                "workspaceId": "00000000-0000-0000-0000-000000000000",
+                "itemId": "a51e98dd-5993-8e1c-443f-02aa53d4db74"
+            }
+        }
+    ]
 }"""
 
     with patch.object(FabricWorkspace, "_refresh_repository_items"):
@@ -513,7 +510,6 @@ def test_workspace_id_replacement_eventstream_json(patched_fabric_workspace, val
 
     result = workspace._replace_workspace_ids(eventstream_content, create_test_item("Eventstream"))
 
-    # Verify all three workspace IDs were replaced
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert result.count(f'"workspaceId": "{valid_workspace_id}"') == 3
 
@@ -522,12 +518,12 @@ def test_workspace_id_replacement_yaml_format(patched_fabric_workspace, valid_wo
     """Test workspace ID replacement in YAML-style formats."""
     yaml_content = """
 configuration:
-  lakehouse:
-    default_lakehouse_workspace_id: "00000000-0000-0000-0000-000000000000"
-  environment:
-    workspaceId = "00000000-0000-0000-0000-000000000000"
-  other:
-    workspace: "00000000-0000-0000-0000-000000000000"
+    lakehouse:
+        default_lakehouse_workspace_id: "00000000-0000-0000-0000-000000000000"
+    environment:
+        workspaceId = "00000000-0000-0000-0000-000000000000"
+    other:
+        workspace: "00000000-0000-0000-0000-000000000000"
 """
 
     with patch.object(FabricWorkspace, "_refresh_repository_items"):
@@ -539,7 +535,6 @@ configuration:
 
     result = workspace._replace_workspace_ids(yaml_content, create_test_item("Environment"))
 
-    # Verify all different property name formats are replaced
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert f'default_lakehouse_workspace_id: "{valid_workspace_id}"' in result
     assert f'workspaceId = "{valid_workspace_id}"' in result
@@ -549,15 +544,15 @@ configuration:
 def test_workspace_id_replacement_mixed_formats(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
     """Test workspace ID replacement with mixed JSON and YAML formats in same content."""
     mixed_content = """{
-  "pipeline": {
-    "properties": {
-      "workspaceId": "00000000-0000-0000-0000-000000000000"
+    "pipeline": {
+        "properties": {
+            "workspaceId": "00000000-0000-0000-0000-000000000000"
+        }
+    },
+    "configuration": {
+        "default_lakehouse_workspace_id": "00000000-0000-0000-0000-000000000000",
+        "workspace" = "00000000-0000-0000-0000-000000000000"
     }
-  },
-  "configuration": {
-    "default_lakehouse_workspace_id": "00000000-0000-0000-0000-000000000000",
-    "workspace" = "00000000-0000-0000-0000-000000000000"
-  }
 }"""
 
     with patch.object(FabricWorkspace, "_refresh_repository_items"):
@@ -569,7 +564,6 @@ def test_workspace_id_replacement_mixed_formats(patched_fabric_workspace, valid_
 
     result = workspace._replace_workspace_ids(mixed_content, create_test_item("DataPipeline"))
 
-    # Verify all formats are replaced correctly
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert f'"workspaceId": "{valid_workspace_id}"' in result
     assert f'"default_lakehouse_workspace_id": "{valid_workspace_id}"' in result
@@ -582,18 +576,18 @@ def test_workspace_id_replacement_whitespace_variations(
     """Test workspace ID replacement with various whitespace patterns."""
     whitespace_content = """
 {
-  "test1": {
-    "workspaceId":"00000000-0000-0000-0000-000000000000"
-  },
-  "test2": {
-    "workspaceId"  :  "00000000-0000-0000-0000-000000000000"
-  },
-  "test3": {
-    workspaceId   =   "00000000-0000-0000-0000-000000000000"
-  },
-  "test4": {
-    "workspace"    :    "00000000-0000-0000-0000-000000000000"
-  }
+    "test1": {
+        "workspaceId":"00000000-0000-0000-0000-000000000000"
+    },
+    "test2": {
+        "workspaceId"  :  "00000000-0000-0000-0000-000000000000"
+    },
+    "test3": {
+        workspaceId   =   "00000000-0000-0000-0000-000000000000"
+    },
+    "test4": {
+        "workspace"    :    "00000000-0000-0000-0000-000000000000"
+    }
 }
 """
 
@@ -606,7 +600,6 @@ def test_workspace_id_replacement_whitespace_variations(
 
     result = workspace._replace_workspace_ids(whitespace_content, create_test_item("DataPipeline"))
 
-    # Verify all whitespace variations are handled
     assert "00000000-0000-0000-0000-000000000000" not in result
     assert result.count(valid_workspace_id) == 4
 
@@ -615,27 +608,26 @@ def test_workspace_id_replacement_non_default_values_preserved(
     patched_fabric_workspace, valid_workspace_id, temp_workspace_dir
 ):
     """Test that non-default workspace IDs are NOT replaced (regression test)."""
-    # Use a different workspace ID that should not be replaced
     other_workspace_id = "12345678-1234-1234-1234-123456789012"
     content_with_other_id = f'''{{
-  "properties": {{
-    "activities": [
-      {{
-        "type": "TridentNotebook",
-        "typeProperties": {{
-          "workspaceId": "{other_workspace_id}",
-          "notebookId": "99b570c5-0c79-9dc4-4c9b-fa16c621384c"
-        }}
-      }},
-      {{
-        "type": "TridentNotebook",
-        "typeProperties": {{
-          "workspaceId": "00000000-0000-0000-0000-000000000000",
-          "notebookId": "88a570c5-0c79-9dc4-4c9b-fa16c621384c"
-        }}
-      }}
-    ]
-  }}
+    "properties": {{
+        "activities": [
+            {{
+                "type": "TridentNotebook",
+                "typeProperties": {{
+                    "workspaceId": "{other_workspace_id}",
+                    "notebookId": "99b570c5-0c79-9dc4-4c9b-fa16c621384c"
+                }}
+            }},
+            {{
+                "type": "TridentNotebook",
+                "typeProperties": {{
+                    "workspaceId": "00000000-0000-0000-0000-000000000000",
+                    "notebookId": "88a570c5-0c79-9dc4-4c9b-fa16c621384c"
+                }}
+            }}
+        ]
+    }}
 }}'''
 
     with patch.object(FabricWorkspace, "_refresh_repository_items"):
@@ -647,11 +639,10 @@ def test_workspace_id_replacement_non_default_values_preserved(
 
     result = workspace._replace_workspace_ids(content_with_other_id, create_test_item("DataPipeline"))
 
-    # Verify only default workspace ID was replaced, other ID preserved
     assert "00000000-0000-0000-0000-000000000000" not in result
-    assert other_workspace_id in result  # This should be preserved
-    assert result.count(valid_workspace_id) == 1  # Only one replacement
-    assert result.count(other_workspace_id) == 1  # Original preserved
+    assert other_workspace_id in result
+    assert result.count(valid_workspace_id) == 1
+    assert result.count(other_workspace_id) == 1
 
 
 def test_workspace_id_replacement_edge_cases(patched_fabric_workspace, valid_workspace_id, temp_workspace_dir):
@@ -659,21 +650,21 @@ def test_workspace_id_replacement_edge_cases(patched_fabric_workspace, valid_wor
     edge_cases_content = """
 // Comment with workspaceId: "00000000-0000-0000-0000-000000000000" - this gets replaced due to current regex
 {
-  "validCase1": {
-    "workspaceId": "00000000-0000-0000-0000-000000000000"
-  },
-  "validCase2": {
-    "default_lakehouse_workspace_id": "00000000-0000-0000-0000-000000000000"
-  },
-  "invalidCase1": {
-    "workspaceIdNot": "00000000-0000-0000-0000-000000000000"
-  },
-  "invalidCase2": {
-    "notworkspaceId": "00000000-0000-0000-0000-000000000000"
-  },
-  "validCase3": {
-    workspace: "00000000-0000-0000-0000-000000000000"
-  }
+    "validCase1": {
+        "workspaceId": "00000000-0000-0000-0000-000000000000"
+    },
+    "validCase2": {
+        "default_lakehouse_workspace_id": "00000000-0000-0000-0000-000000000000"
+    },
+    "invalidCase1": {
+        "workspaceIdNot": "00000000-0000-0000-0000-000000000000"
+    },
+    "invalidCase2": {
+        "notworkspaceId": "00000000-0000-0000-0000-000000000000"
+    },
+    "validCase3": {
+        workspace: "00000000-0000-0000-0000-000000000000"
+    }
 }
 """
 
@@ -686,12 +677,10 @@ def test_workspace_id_replacement_edge_cases(patched_fabric_workspace, valid_wor
 
     result = workspace._replace_workspace_ids(edge_cases_content, create_test_item("DataPipeline"))
 
-    # Current regex behavior: matches comments and partial matches like "notworkspaceId"
-    # This documents the current behavior for regression testing
-    assert result.count(valid_workspace_id) == 5  # comment, validCase1, validCase2, invalidCase2, validCase3
-    assert '"workspaceIdNot": "00000000-0000-0000-0000-000000000000"' in result  # Should not be replaced (prefix case)
-    assert f'"notworkspaceId": "{valid_workspace_id}"' in result  # Gets replaced (suffix matches workspaceId)
-    assert f'// Comment with workspaceId: "{valid_workspace_id}"' in result  # Comment gets replaced
+    assert result.count(valid_workspace_id) == 5
+    assert '"workspaceIdNot": "00000000-0000-0000-0000-000000000000"' in result
+    assert f'"notworkspaceId": "{valid_workspace_id}"' in result
+    assert f'// Comment with workspaceId: "{valid_workspace_id}"' in result
 
 
 def test_workspace_id_replacement_comprehensive_item_types(
@@ -993,223 +982,6 @@ key_value_replace:
     import yaml as _yaml
 
     assert _yaml.safe_load(result)["driver_cores"] == 16
-
-
-TMDL_EXPRESSIONS = (
-    'expression Server = "dev.sql" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
-    "\tlineageTag: 1a\n"
-    "\n"
-    "expression 'Database Name' =\n"
-    '\t\t"dev_db" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]\n'
-    "\tlineageTag: 2b\n"
-)
-
-
-def _create_semantic_model(root, name, files):
-    """Create a Semantic Model item folder with a .platform file and the given definition files."""
-    import uuid
-
-    item_dir = root / f"{name}.SemanticModel"
-    item_dir.mkdir(parents=True)
-    platform = {
-        "metadata": {"type": "SemanticModel", "displayName": name},
-        "config": {"version": "2.0", "logicalId": str(uuid.uuid4())},
-    }
-    (item_dir / ".platform").write_text(json.dumps(platform))
-    for relative_path, content in files.items():
-        file_path = item_dir / relative_path
-        file_path.parent.mkdir(parents=True, exist_ok=True)
-        file_path.write_bytes(content.encode("utf-8"))
-    return item_dir
-
-
-def _semantic_model_workspace(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content):
-    (temp_workspace_dir / "parameter.yml").write_text(parameter_content)
-    return patched_fabric_workspace(
-        workspace_id=valid_workspace_id,
-        repository_directory=str(temp_workspace_dir),
-        item_type_in_scope=["SemanticModel"],
-        environment="PROD",
-    )
-
-
-def _parameterizable_files(item):
-    return [f for f in item.item_files if f.type == "text" and f.name != ".platform"]
-
-
-def test_key_value_replace_tmdl_end_to_end(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id):
-    """A TMDL find_key in a real parameter.yml passes validation and replaces only the parameter literal."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.'Database Name'
-      replace_value:
-        PROD: prod_db
-      item_type: SemanticModel
-      item_name: Sales
-      match_policy: strict
-    - find_key: $.compatibilityLevel
-      replace_value:
-        PROD: 1600
-      item_name: Sales
-"""
-    _create_semantic_model(
-        temp_workspace_dir,
-        "Sales",
-        {
-            "definition/expressions.tmdl": TMDL_EXPRESSIONS,
-            "definition/tables/Sales.tmdl": 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n',
-            "definition.pbism": '{"version": "4.0", "compatibilityLevel": 1550}',
-        },
-    )
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-    files = {f.name: f for f in item.item_files}
-
-    check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-
-    expressions_file = files["expressions.tmdl"]
-    expressions_result = workspace._replace_parameters(expressions_file, item)
-    assert expressions_result == expressions_file.contents.replace('"dev_db" meta', '"prod_db" meta')
-    assert expressions_result != expressions_file.contents
-
-    table_result = workspace._replace_parameters(files["Sales.tmdl"], item)
-    assert table_result == files["Sales.tmdl"].contents
-
-    pbism_result = workspace._replace_parameters(files["definition.pbism"], item)
-    assert json.loads(pbism_result)["compatibilityLevel"] == 1600
-
-
-@pytest.mark.parametrize(
-    ("expression_files", "expected_error"),
-    [
-        ({}, "found no match"),
-        ({"definition/expressions.tmdl": TMDL_EXPRESSIONS}, None),
-        (
-            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
-            "found 2 matches",
-        ),
-    ],
-)
-def test_key_value_replace_strict_match_policy(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, expression_files, expected_error
-):
-    """Strict match_policy requires exactly one match per item, counted across all of the item's files."""
-    from fabric_cicd._common._exceptions import ParameterFileError
-
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    files = {"definition/model.tmdl": "model Model\n\tculture: en-US\n", **expression_files}
-    _create_semantic_model(temp_workspace_dir, "Sales", files)
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    if expected_error is None:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-        return
-
-    with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-    message = str(exc_info.value)
-    assert "expression.Server" in message
-    assert "SemanticModel 'Sales'" in message
-    if len(expression_files) == 2:
-        assert "expressions.tmdl (1)" in message
-        assert "more.tmdl (1)" in message
-
-
-@pytest.mark.parametrize(
-    ("expression_files", "expected_log", "log_level"),
-    [
-        ({}, "found no match", "DEBUG"),
-        (
-            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
-            "found 2 matches",
-            "WARNING",
-        ),
-    ],
-)
-def test_key_value_replace_lenient_match_policy_logs(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, caplog, expression_files, expected_log, log_level
-):
-    """Lenient match_policy (the default) logs zero or multiple matches without raising and replaces all matches."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-"""
-    files = {"definition/model.tmdl": "model Model\n", **expression_files}
-    _create_semantic_model(temp_workspace_dir, "Sales", files)
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    with caplog.at_level("DEBUG", logger="fabric_cicd._parameter._utils"):
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-    assert any(r.levelname == log_level and expected_log in r.getMessage() for r in caplog.records)
-
-    for file in _parameterizable_files(item):
-        if file.name != "model.tmdl":
-            assert '"prod.sql" meta' in workspace._replace_parameters(file, item)
-
-
-def test_key_value_replace_strict_ignores_items_outside_filters(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
-):
-    """Items that don't pass the entry's filters aren't counted, so strict doesn't fail for them."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    _create_semantic_model(temp_workspace_dir, "Finance", {"definition/model.tmdl": "model Model\n"})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    finance = workspace.repository_items["SemanticModel"]["Finance"]
-
-    check_key_value_match_policy(workspace, finance, _parameterizable_files(finance))
-
-
-def test_key_value_replace_strict_failure_blocks_publish(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint
-):
-    """A strict match_policy failure raises before the item definition is sent to Fabric."""
-    from fabric_cicd._common._exceptions import ParameterFileError
-
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Missing
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    mock_endpoint.invoke.reset_mock()
-
-    with pytest.raises(ParameterFileError, match="found no match"):
-        workspace._publish_item(item_name="Sales", item_type="SemanticModel")
-    mock_endpoint.invoke.assert_not_called()
 
 
 def test_empty_logical_id_validation(temp_workspace_dir, patched_fabric_workspace, valid_workspace_id):

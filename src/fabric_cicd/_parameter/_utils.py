@@ -709,6 +709,7 @@ def apply_key_value_replace(
     find_key = param_dict.get("find_key")
     is_jsonpath = isinstance(find_key, str) and find_key.strip().startswith("$")
 
+    # Rules are evaluated per file; None marks a key/file-format mismatch, not a zero-match result
     if file_suffix == ".tmdl":
         if is_jsonpath:
             return content, None
@@ -716,11 +717,11 @@ def apply_key_value_replace(
             workspace_obj,
             param_dict,
             content,
-            workspace_obj.environment,
             count_only=count_only,
             file_label=str(file_path),
         )
 
+    # The JSON and YAML replacers accept JSONPath keys only
     if not is_jsonpath:
         return content, None
 
@@ -729,12 +730,7 @@ def apply_key_value_replace(
 
     if file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(content):
         return replace_key_value(
-            workspace_obj,
-            param_dict,
-            content,
-            workspace_obj.environment,
-            is_yaml=True,
-            count_only=count_only,
+            workspace_obj, param_dict, content, workspace_obj.environment, is_yaml=True, count_only=count_only
         )
 
     return content, None
@@ -751,12 +747,14 @@ def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item,
         replace_value = parameter_dict.get("replace_value")
         if not isinstance(replace_value, dict):
             continue
+        # Normalize a copy because process_environment_key rewrites a lone _ALL_ key
         if workspace_obj.environment not in process_environment_key(workspace_obj.environment, dict(replace_value)):
             continue
 
         input_type, input_name, input_path = extract_parameter_filters(workspace_obj, parameter_dict)
         in_scope = False
         matched_files: list[tuple[str, int]] = []
+        # Count across filtered files without mutating their contents
         for file in files:
             if not check_replacement(input_type, input_name, input_path, item_obj.type, item_obj.name, file.file_path):
                 continue
@@ -764,6 +762,7 @@ def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item,
                 workspace_obj, parameter_dict, file.contents, file.file_path, count_only=True
             )
             if count is None:
+                # This rule targets another file format, so it is not part of the total
                 continue
             in_scope = True
             if count:
@@ -772,6 +771,7 @@ def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item,
         if not in_scope:
             continue
 
+        # Match policy applies to the item's combined count, not to each file separately
         total = sum(count for _, count in matched_files)
         if total == 1:
             continue
@@ -782,6 +782,7 @@ def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item,
         policy = str(parameter_dict.get("match_policy", "lenient")).lower()
         files_detail = ", ".join(f"{path} ({count})" for path, count in matched_files)
 
+        # Strict mode blocks publish; lenient mode reports the count and proceeds
         if policy == "strict":
             if total == 0:
                 msg = (
