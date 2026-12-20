@@ -116,10 +116,12 @@ def extract_find_value(
 
     # Resolve dynamic replacement variable in find_value if present
     if find_value.startswith("$") and workspace_obj is not None:
+        # $items.* is never valid in find_value — it resolves to target-env IDs that can't exist in source files
         if find_value.startswith("$items."):
             msg = constants.PARAMETER_MSGS["unsupported_find_value_variable"].format(find_value)
             raise InputError(msg, logger)
 
+        # Delegate to the shared variable resolution logic (same as replace_value)
         find_value_var = find_value
         find_value = extract_replace_value(workspace_obj, find_value)
         logger.debug(f"Resolved variable {find_value_var} in find_value to: {find_value}")
@@ -127,6 +129,7 @@ def extract_find_value(
         if not find_value:
             return {"pattern": "", "is_regex": False, "has_matches": False, "ignore_case": ignore_case}
 
+    # Regex find_value
     if is_regex:
         try:
             compiled = re.compile(find_value, flags)
