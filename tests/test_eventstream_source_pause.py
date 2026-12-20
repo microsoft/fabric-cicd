@@ -34,6 +34,7 @@ class Deployment:
         ws.repository_items = {}
         ws.deployed_items = {}
         ws.repository_folders = {}
+        ws.environment_parameter = {}
         ws.responses = None
         ws.items_to_include = None
         ws.item_type_in_scope = ["Eventstream", "Environment", "Notebook", "SemanticModel"]
