@@ -3687,6 +3687,7 @@ key_value_replace:
     ],
 )
 def test_validate_key_value_find_key_accepts_tmdl_paths(empty_parameter, find_key):
+    """Accept valid TMDL expression and data-source find keys."""
     ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
     assert ok is True
     assert msg == "Valid TMDL path"
@@ -3697,6 +3698,7 @@ def test_validate_key_value_find_key_accepts_tmdl_paths(empty_parameter, find_ke
     ["expression", "expression.Server.value", "dataSource.Src", "table.Sales.column", "expression.'Unclosed"],
 )
 def test_validate_key_value_find_key_rejects_invalid_tmdl_paths(empty_parameter, find_key):
+    """Reject incomplete, unsupported, and malformed TMDL find keys."""
     ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
     assert ok is False
     assert "expression.<Name>" in msg
@@ -3706,6 +3708,7 @@ def test_validate_key_value_find_key_rejects_invalid_tmdl_paths(empty_parameter,
     ("match_policy", "expected"), [("strict", True), ("LENIENT", True), ("exact", False), (1, False)]
 )
 def test_validate_key_value_match_policy_values(empty_parameter, match_policy, expected):
+    """Accept strict and lenient policies while rejecting unsupported values."""
     param_dict = {
         "find_key": "expression.Server",
         "replace_value": {"DEV": "x"},
@@ -3721,12 +3724,14 @@ def test_validate_key_value_match_policy_values(empty_parameter, match_policy, e
 
 
 def test_validate_key_value_match_policy_is_allowed_key(empty_parameter):
+    """Allow match_policy in the key_value_replace optional-key set."""
     keys = ["find_key", "replace_value", "item_type", "item_name", "file_path", "match_policy"]
     ok, _ = empty_parameter._validate_parameter_keys("key_value_replace", keys)
     assert ok is True
 
 
 def test_validate_key_value_strict_without_filters_warns(empty_parameter, caplog):
+    """Warn when strict matching is used without item or file filters."""
     param_dict = {"find_key": "expression.Server", "replace_value": {"DEV": "x"}, "match_policy": "strict"}
     with caplog.at_level(logging.WARNING):
         ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)

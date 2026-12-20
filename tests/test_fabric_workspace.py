@@ -677,10 +677,12 @@ def test_workspace_id_replacement_edge_cases(patched_fabric_workspace, valid_wor
 
     result = workspace._replace_workspace_ids(edge_cases_content, create_test_item("DataPipeline"))
 
-    assert result.count(valid_workspace_id) == 5
-    assert '"workspaceIdNot": "00000000-0000-0000-0000-000000000000"' in result
-    assert f'"notworkspaceId": "{valid_workspace_id}"' in result
-    assert f'// Comment with workspaceId: "{valid_workspace_id}"' in result
+    # Current regex behavior: matches comments and partial matches like "notworkspaceId"
+    # This documents the current behavior for regression testing
+    assert result.count(valid_workspace_id) == 5  # comment, validCase1, validCase2, invalidCase2, validCase3
+    assert '"workspaceIdNot": "00000000-0000-0000-0000-000000000000"' in result  # Should not be replaced (prefix case)
+    assert f'"notworkspaceId": "{valid_workspace_id}"' in result  # Gets replaced (suffix matches workspaceId)
+    assert f'// Comment with workspaceId: "{valid_workspace_id}"' in result  # Comment gets replaced
 
 
 def test_workspace_id_replacement_comprehensive_item_types(
