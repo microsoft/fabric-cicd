@@ -796,11 +796,7 @@ class Parameter:
         if not find_key.strip().startswith("$"):
             if parse_tmdl_find_key(find_key) is not None:
                 return True, "Valid TMDL path"
-            return False, (
-                f"Invalid find_key '{find_key}': must be an absolute JSONPath starting with '$' or a TMDL path "
-                "in the form 'expression.<Name>' or 'dataSource.<Name>.<property>[.<property>...]' "
-                "(quote names containing dots or special characters, e.g. expression.'Server Name')"
-            )
+            return False, constants.PARAMETER_MSGS["invalid key_value_replace find_key"].format(find_key)
 
         try:
             # jsonpath_ng.ext.parse supports extended JSONPath (dot/bracket)
@@ -819,18 +815,15 @@ class Parameter:
 
         match_policy = param_dict.get("match_policy")
         if not isinstance(match_policy, str) or match_policy.lower() not in constants.KEY_VALUE_MATCH_POLICIES:
-            return False, (
-                f"Invalid match_policy '{match_policy}' for key_value_replace. "
-                f"Allowed values: {', '.join(constants.KEY_VALUE_MATCH_POLICIES)}"
+            return False, constants.PARAMETER_MSGS["invalid match_policy"].format(
+                match_policy, ", ".join(constants.KEY_VALUE_MATCH_POLICIES)
             )
 
         if match_policy.lower() == "strict" and not any(
             param_dict.get(key) for key in ("item_type", "item_name", "file_path")
         ):
             logger.warning(
-                f"key_value_replace find_key '{param_dict.get('find_key')}' uses match_policy 'strict' without an "
-                "item_type, item_name, or file_path filter; every published item with applicable files must contain "
-                "exactly one match"
+                constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict.get("find_key"))
             )
 
         return True, "Valid match_policy"

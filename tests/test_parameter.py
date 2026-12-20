@@ -3715,7 +3715,9 @@ def test_validate_key_value_match_policy_values(empty_parameter, match_policy, e
     ok, msg = empty_parameter._validate_required_values("key_value_replace", param_dict)
     assert ok is expected
     if not expected:
-        assert "Invalid match_policy" in msg
+        assert msg == constants.PARAMETER_MSGS["invalid match_policy"].format(
+            match_policy, ", ".join(constants.KEY_VALUE_MATCH_POLICIES)
+        )
 
 
 def test_validate_key_value_match_policy_is_allowed_key(empty_parameter):
@@ -3729,4 +3731,5 @@ def test_validate_key_value_strict_without_filters_warns(empty_parameter, caplog
     with caplog.at_level(logging.WARNING):
         ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)
     assert ok is True
-    assert "without an item_type, item_name, or file_path filter" in caplog.text
+    expected_warning = constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict["find_key"])
+    assert expected_warning in caplog.text
