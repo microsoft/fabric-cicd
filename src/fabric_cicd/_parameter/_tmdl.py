@@ -5,12 +5,15 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING, Optional
+
+from fabric_cicd._common._exceptions import ParameterFileError
 
 if TYPE_CHECKING:
     from fabric_cicd import FabricWorkspace
@@ -103,24 +106,27 @@ def parse_tmdl_find_key(find_key: str) -> Optional[TmdlFindKey]:
 # Format replacement literals and preserve original line endings
 
 
-def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strings: bool) -> str:
-    """
-    Formats a replacement value for TMDL based on its type and the current literal.
-
-    - Quoted M text escapes ``#(``, quotes, carriage returns, line feeds, and tabs.
-    - Booleans (lowercased), numbers, ``null`` and ``#...`` literals are written raw.
-    - Other strings are quoted when ``quote_bare_strings`` is True (M expressions), otherwise written raw.
-    """
+def _scalar_text(new_value: object) -> str:
+    """Converts a scalar replace_value to text; booleans and None use TMDL/M keywords."""
     if isinstance(new_value, (dict, list)):
         msg = f"Unsupported replace_value type '{type(new_value).__name__}' for a TMDL find_key; use a scalar value"
         raise ValueError(msg)
-
     if new_value is None:
-        text = "null"
-    elif isinstance(new_value, bool):
-        text = "true" if new_value else "false"
-    else:
-        text = str(new_value)
+        return "null"
+    if isinstance(new_value, bool):
+        return "true" if new_value else "false"
+    return str(new_value)
+
+
+def _format_m_value(new_value: object, current_literal: str) -> str:
+    """
+    Formats a replacement value for an M expression literal.
+
+    - Quoted M text escapes ``#(``, quotes, carriage returns, line feeds, and tabs.
+    - Booleans (lowercased), numbers, ``null`` and ``#...`` literals (other than ``#(``) are written raw.
+    - Other strings are written as quoted M text.
+    """
+    text = _scalar_text(new_value)
 
     if current_literal.startswith('"'):
         return _quote_m_text(text)
@@ -130,14 +136,25 @@ def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strin
 
     if text.lower() in ("true", "false", "null"):
         return text.lower()
-    if (
-        (text.startswith("#") and not text.startswith("#("))
-        or _TMDL_NUMBER_REGEX.fullmatch(text)
-        or not quote_bare_strings
-    ):
+    if (text.startswith("#") and not text.startswith("#(")) or _TMDL_NUMBER_REGEX.fullmatch(text):
         return text
 
     return _quote_m_text(text)
+
+
+def _format_datasource_value(new_value: object, current_literal: str) -> str:
+    """
+    Formats a replacement value for a dataSource property, preserving the current quoting style.
+
+    Strings are written verbatim (no case changes or M escaping); quoted values only double embedded quotes.
+    Actual booleans and None are written as ``true``/``false``/``null``; numbers use their string form.
+    """
+    text = _scalar_text(new_value)
+
+    if current_literal.startswith('"'):
+        return '"' + text.replace('"', '""') + '"'
+
+    return text
 
 
 def _quote_m_text(text: str) -> str:
@@ -261,7 +278,7 @@ def _replace_tmdl_expression(
         line_index, start, end = found
         target = bodies[line_index]
         current = target[start:end]
-        formatted = _format_tmdl_value(resolve_value(), current, quote_bare_strings=True)
+        formatted = _format_m_value(resolve_value(), current)
         bodies[line_index] = target[:start] + formatted + target[end:]
         logger.debug(f"Replacing TMDL expression '{key.name}' value {current} with {formatted} in {file_label}")
 
@@ -282,11 +299,39 @@ def _direct_children(bodies: list[str], start: int, end: int, parent_indent: int
     ]
 
 
+def _skip_datasource_json(bodies: list[str], start: int, end: int, file_label: str) -> tuple[int, object]:
+    """Skip the leading JSON object in a TOM assignment block before walking its TMDL children."""
+    first = next((i for i in range(start, end) if bodies[i].strip()), end)
+    if first == end or not bodies[first].lstrip().startswith("{"):
+        return start, None
+
+    text = "\n".join(bodies[first:end]).lstrip()
+    try:
+        payload, offset = json.JSONDecoder().raw_decode(text)
+    except json.JSONDecodeError as exc:
+        msg = f"Invalid embedded JSON in TMDL dataSource in {file_label}: {exc.msg}"
+        raise ParameterFileError(msg, logger) from exc
+    return first + text.count("\n", 0, offset) + 1, payload
+
+
+def _is_embedded_json_path(payload: object, segments: list[str]) -> bool:
+    """Check path existence only; the embedded JSON is never a replacement target."""
+    for segment in segments:
+        if not isinstance(payload, dict):
+            return False
+        member = next((name for name in payload if name.lower() == segment.lower()), None)
+        if member is None:
+            return False
+        payload = payload[member]
+    return True
+
+
 def _replace_tmdl_datasource(
     bodies: list[str], key: TmdlFindKey, resolve_value: Optional[Callable[[], object]], file_label: str
 ) -> int:
     """Replaces a scalar property value under a top-level ``dataSource`` declaration. Returns the match count."""
     count = 0
+    found_in_json = False
     for index, line in enumerate(bodies):
         decl = _TMDL_DATASOURCE_DECLARATION_REGEX.match(line)
         if not decl or _unquote_tmdl_name(decl.group("name")).lower() != key.name.lower():
@@ -299,18 +344,23 @@ def _replace_tmdl_datasource(
         scopes = [(index + 1, scope_end, 0)]
 
         # Walk nested property blocks for all but the final segment
-        for segment in key.properties[:-1]:
-            segment_regex = re.compile(rf"[ \t]+{re.escape(segment)}[ \t]*:?[ \t]*", re.IGNORECASE)
+        for depth, segment in enumerate(key.properties[:-1]):
+            segment_regex = re.compile(rf"[ \t]+{re.escape(segment)}[ \t]*(?P<separator>[:=])?[ \t]*", re.IGNORECASE)
             next_scopes = []
             for start, end, parent_indent in scopes:
                 for child, child_indent in _direct_children(bodies, start, end, parent_indent):
-                    if segment_regex.fullmatch(bodies[child]):
+                    segment_match = segment_regex.fullmatch(bodies[child])
+                    if segment_match:
                         child_end = child + 1
                         while child_end < end and (
                             not bodies[child_end].strip() or _indent_width(bodies[child_end]) > child_indent
                         ):
                             child_end += 1
-                        next_scopes.append((child + 1, child_end, child_indent))
+                        child_start = child + 1
+                        if segment_match.group("separator") == "=":
+                            child_start, payload = _skip_datasource_json(bodies, child_start, child_end, file_label)
+                            found_in_json |= _is_embedded_json_path(payload, key.properties[depth + 1 :])
+                        next_scopes.append((child_start, child_end, child_indent))
             scopes = next_scopes
 
         prop_regex = re.compile(
@@ -326,7 +376,7 @@ def _replace_tmdl_datasource(
                 if resolve_value is None:
                     continue
                 current = prop_match.group("value")
-                formatted = _format_tmdl_value(resolve_value(), current, quote_bare_strings=False)
+                formatted = _format_datasource_value(resolve_value(), current)
                 bodies[child] = (
                     child_line[: prop_match.start("value")] + formatted + child_line[prop_match.end("value") :]
                 )
@@ -334,6 +384,12 @@ def _replace_tmdl_datasource(
                     f"Replacing TMDL dataSource '{key.name}' property '{'.'.join(key.properties)}' in {file_label}"
                 )
 
+    if not count and found_in_json:
+        msg = (
+            f"Unsupported TMDL dataSource path '{key.name}.{'.'.join(key.properties)}' in {file_label}: "
+            "the property exists only in embedded JSON. Only scalar TMDL properties can be replaced."
+        )
+        raise ParameterFileError(msg, logger)
     return count
 
 

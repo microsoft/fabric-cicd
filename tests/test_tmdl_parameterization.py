@@ -266,14 +266,51 @@ class TestReplaceKeyValueTmdl:
             else 'expression Server = "#(#)(lf)db" meta [IsParameterQuery=true]\n'
         )
 
-    def test_datasource_value_formatting_does_not_apply_m_escaping(self, tmdl_workspace):
-        content = "dataSource Src\n\tconnectionString: dev\n"
-        value = 'prod#(lf)db"quoted"\r\n\tend'
+    @pytest.mark.parametrize(
+        ("current_literal", "value", "expected"),
+        [
+            ('"dev"', "prod#(lf)db", '"prod#(lf)db"'),
+            ('"dev"', 'prod"quoted"db', '"prod""quoted""db"'),
+            ('"dev"', "TRUE", '"TRUE"'),
+            ("dev", "prod#(lf)db", "prod#(lf)db"),
+            ("dev", "TRUE", "TRUE"),
+            ("dev", "null", "null"),
+            ("dev", "Null", "Null"),
+            ("dev", 'prod"quoted"db', 'prod"quoted"db'),
+            ("dev", True, "true"),
+            ("dev", False, "false"),
+            ("dev", None, "null"),
+            ("dev", 1433, "1433"),
+            ("dev", 1.5, "1.5"),
+            ('"dev"', True, '"true"'),
+            ('"dev"', None, '"null"'),
+            ('"dev"', 1433, '"1433"'),
+        ],
+    )
+    def test_datasource_value_formatting(self, tmdl_workspace, current_literal, value, expected):
+        content = f"dataSource Src\n\tconnectionString: {current_literal}\n"
 
         result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
 
         assert count == 1
-        assert result == f"dataSource Src\n\tconnectionString: {value}\n"
+        assert result == f"dataSource Src\n\tconnectionString: {expected}\n"
+
+    def test_datasource_and_expression_formatting_are_independent(self, tmdl_workspace):
+        content = (
+            'expression Server = "dev.sql" meta [IsParameterQuery=true]\n\ndataSource Src\n\tconnectionString: "dev"\n'
+        )
+
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod#(lf)db", content)
+        assert count == 1
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", "prod#(lf)db", result)
+        assert count == 1
+
+        assert result == (
+            'expression Server = "prod#(#)(lf)db" meta [IsParameterQuery=true]\n'
+            "\n"
+            "dataSource Src\n"
+            '\tconnectionString: "prod#(lf)db"\n'
+        )
 
     def test_non_parameter_expression_untouched(self, tmdl_workspace):
         result, count = self._replace(tmdl_workspace, "expression.Helper", "prod.sql", TMDL_EXPRESSIONS)
@@ -346,7 +383,7 @@ class TestReplaceKeyValueTmdl:
             self._replace(tmdl_workspace, "expression.Server", ["a"], TMDL_EXPRESSIONS)
 
     def test_datasource_property_paths(self, tmdl_workspace):
-        # Exported by the TOM TmdlSerializer from provider and structured data sources.
+        # Covers provider properties and structured properties without an embedded JSON payload.
         content = (Path(__file__).parent / "fixtures" / "tmdl" / "dataSources.tmdl").read_text(encoding="utf-8")
         result, count = self._replace(
             tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionDetails.address.server", "prod.sql", content
@@ -364,6 +401,59 @@ class TestReplaceKeyValueTmdl:
 
         _, count = self._replace(tmdl_workspace, "dataSource.'SQL/dev.sql;db'.address.server", "x", content)
         assert count == 0
+
+    @pytest.fixture
+    def structured_datasource_tmdl(self):
+        # Unmodified StructuredDataSource export from Microsoft.AnalysisServices 19.120.4.
+        path = Path(__file__).parent / "fixtures" / "tmdl" / "structuredDataSources.tmdl"
+        return path.read_bytes().decode("utf-8")
+
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize(
+        ("property_path", "old_line", "new_line"),
+        [
+            (
+                "address.server",
+                "\t\t\tserver: dev-server.database.windows.net",
+                "\t\t\tserver: prod-server.database.windows.net",
+            ),
+            ("address.database", "\t\t\tdatabase: SalesDEV", "\t\t\tdatabase: SalesPROD"),
+            ("protocol", "\t\tprotocol: tds", "\t\tprotocol: odbc"),
+        ],
+    )
+    def test_exported_hybrid_datasource_properties(
+        self, tmdl_workspace, structured_datasource_tmdl, newline, property_path, old_line, new_line
+    ):
+        content = newline.join(structured_datasource_tmdl.splitlines(keepends=False)) + newline
+        key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.connectionDetails.{property_path}"
+        value = new_line.split(": ", 1)[1]
+
+        assert self._replace(tmdl_workspace, key, value, content, count_only=True) == (content, 1)
+        assert self._replace(tmdl_workspace, key, value, content) == (content.replace(old_line, new_line), 1)
+
+    @pytest.mark.parametrize("count_only", [False, True])
+    @pytest.mark.parametrize(
+        "property_path", ["connectionDetails.authentication", "connectionDetails.query", "credential.kind"]
+    )
+    def test_exported_embedded_json_members_are_unsupported(
+        self, tmdl_workspace, structured_datasource_tmdl, property_path, count_only
+    ):
+        key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.{property_path}"
+        with pytest.raises(ParameterFileError, match="Unsupported TMDL dataSource path.*embedded JSON"):
+            self._replace(tmdl_workspace, key, "replacement", structured_datasource_tmdl, count_only=count_only)
+
+    @pytest.mark.parametrize("property_path", ["connectionDetails.protocol", "connectionDetails.address.server"])
+    def test_absent_tmdl_property_is_not_an_unsupported_json_path(
+        self, tmdl_workspace, structured_datasource_tmdl, property_path
+    ):
+        leaf = property_path.rsplit(".", 1)[-1]
+        content = "".join(
+            line
+            for line in structured_datasource_tmdl.splitlines(keepends=True)
+            if not line.lstrip().startswith(f"{leaf}:")
+        )
+        key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.{property_path}"
+        assert self._replace(tmdl_workspace, key, "replacement", content) == (content, 0)
 
     @pytest.mark.parametrize("name", ["Src", "'Src'"])
     def test_datasource_structured_subtype_header(self, tmdl_workspace, name):
