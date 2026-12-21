@@ -439,7 +439,7 @@ class TestReplaceKeyValueTmdl:
         self, tmdl_workspace, structured_datasource_tmdl, property_path, count_only
     ):
         key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.{property_path}"
-        with pytest.raises(ParameterFileError, match="Unsupported TMDL dataSource path.*embedded JSON"):
+        with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
             self._replace(tmdl_workspace, key, "replacement", structured_datasource_tmdl, count_only=count_only)
 
     @pytest.mark.parametrize("property_path", ["connectionDetails.protocol", "connectionDetails.address.server"])
