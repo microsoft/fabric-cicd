@@ -16,7 +16,7 @@ from fixtures.credentials import DummyTokenCredential
 from fabric_cicd._common._exceptions import ParameterFileError
 from fabric_cicd._items._semanticmodel import SemanticModelPublisher
 from fabric_cicd._parameter._tmdl import parse_tmdl_find_key, replace_key_value_tmdl
-from fabric_cicd._parameter._utils import check_key_value_match_policy
+from fabric_cicd._parameter._utils import replace_item_key_values
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
 
@@ -302,26 +302,22 @@ class TestReplaceKeyValueTmdl:
         mock_extract.assert_not_called()
         assert (result, count) == (TMDL_EXPRESSIONS, 1)
 
+    def test_unmatched_tmdl_rule_does_not_resolve_items(self, tmdl_workspace):
+        with mock.patch(
+            "fabric_cicd._parameter._utils.extract_replace_value", side_effect=AssertionError("unexpected resolution")
+        ):
+            result = self._replace(
+                tmdl_workspace, "expression.Missing", "$items.Lakehouse.Missing.$id", TMDL_EXPRESSIONS
+            )
+        assert result == (TMDL_EXPRESSIONS, 0)
+
     def test_unsupported_value_type_raises(self, tmdl_workspace):
         with pytest.raises(ValueError, match="Unsupported replace_value type"):
             self._replace(tmdl_workspace, "expression.Server", ["a"], TMDL_EXPRESSIONS)
 
     def test_datasource_property_paths(self, tmdl_workspace):
-        content = (
-            "dataSource 'SQL/dev.sql;db'\n"
-            "\tconnectionString: Data Source=dev.sql;Initial Catalog=db\n"
-            "\tconnectionDetails\n"
-            "\t\tprotocol: tds\n"
-            "\t\taddress\n"
-            "\t\t\tserver: dev.sql\n"
-            "\t\t\tdatabase: db\n"
-            "\ttype: structured\n"
-            "\n"
-            "dataSource Other\n"
-            "\tconnectionDetails\n"
-            "\t\taddress\n"
-            "\t\t\tserver: other.sql\n"
-        )
+        # Exported by the TOM TmdlSerializer from provider and structured data sources.
+        content = (Path(__file__).parent / "fixtures" / "tmdl" / "dataSources.tmdl").read_text(encoding="utf-8")
         result, count = self._replace(
             tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionDetails.address.server", "prod.sql", content
         )
@@ -329,7 +325,7 @@ class TestReplaceKeyValueTmdl:
         assert self._changed_lines(content, result) == [("\t\t\tserver: dev.sql", "\t\t\tserver: prod.sql")]
 
         result, count = self._replace(
-            tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionString", "Data Source=prod.sql", content
+            tmdl_workspace, "dataSource.'SQL Provider'.connectionString", "Data Source=prod.sql", content
         )
         assert count == 1
         assert self._changed_lines(content, result) == [
@@ -338,6 +334,32 @@ class TestReplaceKeyValueTmdl:
 
         _, count = self._replace(tmdl_workspace, "dataSource.'SQL/dev.sql;db'.address.server", "x", content)
         assert count == 0
+
+    @pytest.mark.parametrize("name", ["Src", "'Src'"])
+    def test_datasource_structured_subtype_header(self, tmdl_workspace, name):
+        content = f"dataSource {name} = structured\n\tconnectionDetails\n\t\tprotocol: tds\n"
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionDetails.protocol", "other", content)
+        assert (result, count) == (content.replace("tds", "other"), 1)
+
+    @pytest.mark.parametrize("fenced", [False, True])
+    def test_exported_multiline_parameter(self, tmdl_workspace, fenced):
+        content = (Path(__file__).parent / "fixtures" / "tmdl" / "expressions.tmdl").read_text(encoding="utf-8")
+        if fenced:
+            content = content.replace("=\n", "= ```\n", 1).rstrip() + "\n\t\t```\n"
+        content = "\ufeff" + content.replace("\n", "\r\n")
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert (result, count) == (content.replace('"dev.sql"', '"prod.sql"'), 1)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            'expression Server = "dev.sql" meta [\n\t\tIsParameterQuery=true]\n',
+            'expression Server = "dev.sql" meta [Note="IsParameterQuery=true"]\n',
+            'expression Server =\n\t\t"dev.sql"\n\t\tmeta [Details=[IsParameterQuery=true]]\n',
+        ],
+    )
+    def test_non_parameter_metadata_untouched(self, tmdl_workspace, content):
+        assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
 
     def test_tab_indented_sample_files_parse(self, tmdl_workspace):
         sample_dir = Path(__file__).parent.parent / "sample" / "workspace" / "ABC.SemanticModel" / "definition"
@@ -377,8 +399,6 @@ key_value_replace:
     )
     item = workspace.repository_items["SemanticModel"]["Sales"]
     files = {file.name: file for file in item.item_files}
-
-    check_key_value_match_policy(workspace, item, _parameterizable_files(item))
 
     expressions_file = files["expressions.tmdl"]
     expressions_result = workspace._replace_parameters(expressions_file, item)
@@ -470,11 +490,11 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
     if expected_error is None:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
+        replace_item_key_values(workspace, item, _parameterizable_files(item))
         return
 
     with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
+        replace_item_key_values(workspace, item, _parameterizable_files(item))
     message = str(exc_info.value)
     assert "expression.Server" in message
     assert "SemanticModel 'Sales'" in message
@@ -513,12 +533,12 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
     with caplog.at_level("DEBUG", logger="fabric_cicd._parameter._utils"):
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
+        replace_item_key_values(workspace, item, _parameterizable_files(item))
     assert any(record.levelname == log_level and expected_log in record.getMessage() for record in caplog.records)
 
     for file in _parameterizable_files(item):
         if file.name != "model.tmdl":
-            assert '"prod.sql" meta' in workspace._replace_parameters(file, item)
+            assert '"prod.sql" meta' in file.contents
 
 
 def test_strict_match_policy_ignores_items_outside_filters(
@@ -540,7 +560,7 @@ key_value_replace:
     )
     finance = workspace.repository_items["SemanticModel"]["Finance"]
 
-    check_key_value_match_policy(workspace, finance, _parameterizable_files(finance))
+    replace_item_key_values(workspace, finance, _parameterizable_files(finance))
 
 
 def test_strict_match_policy_failure_blocks_standard_publish(

@@ -6,6 +6,7 @@ import json
 import re
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -13,8 +14,11 @@ import yaml
 from fixtures.credentials import DummyTokenCredential
 
 from fabric_cicd import configure_fabric_fqdn
+from fabric_cicd._common._exceptions import ParameterFileError
 from fabric_cicd._common._item import Item
+from fabric_cicd._items._dataflowgen2 import func_process_file as process_dataflow_file
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
+from fabric_cicd._items._report import ReportPublisher
 from fabric_cicd.fabric_workspace import FabricWorkspace, constants
 
 
@@ -2570,10 +2574,10 @@ def test_mix_of_default_and_non_default_logical_ids(temp_workspace_dir, patched_
     assert workspace.repository_items["DataPipeline"]["Exported Pipeline"].logical_id == constants.DEFAULT_GUID
 
 
-def test_publish_variable_library_only_calls_replace_parameters(
+def test_publish_variable_library_only_applies_parameter_rules(
     temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
 ):
-    """Test that Variable Library items only have _replace_parameters called, not logical ID or workspace ID replacement."""
+    """Test that Variable Library items apply parameter rules, not logical ID or workspace ID replacement."""
     workspace = patched_fabric_workspace(valid_workspace_id, str(temp_workspace_dir))
 
     mock_file = MagicMock()
@@ -2599,16 +2603,116 @@ def test_publish_variable_library_only_calls_replace_parameters(
 
     with (
         patch.object(workspace, "_replace_logical_ids", wraps=workspace._replace_logical_ids) as mock_logical,
-        patch.object(workspace, "_replace_parameters", side_effect=lambda file, _: file.contents) as mock_params,
+        patch.object(workspace, "_replace_find_values", side_effect=lambda contents, *_: contents) as mock_params,
         patch.object(workspace, "_replace_workspace_ids", wraps=workspace._replace_workspace_ids) as mock_ws,
     ):
         workspace._publish_item(item_name="TestVars", item_type="VariableLibrary")
 
-        # _replace_parameters should be called
         mock_params.assert_called_once()
         # _replace_logical_ids and _replace_workspace_ids should NOT be called
         mock_logical.assert_not_called()
         mock_ws.assert_not_called()
+
+
+@pytest.mark.parametrize("bulk", [False, True], ids=["standard", "bulk"])
+@pytest.mark.parametrize("strict_key_exists", [False, True], ids=["strict-fail", "strict-pass"])
+def test_publish_counts_ordered_rules_and_stages_dataflow_hook(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, bulk, strict_key_exists
+):
+    """A rule sees the prior rule's output, and a mutating hook runs once per file on copies."""
+    dataflow_type = constants.ItemType.DATAFLOW.value
+    workspace = patched_fabric_workspace(valid_workspace_id, str(temp_workspace_dir))
+    item_path = temp_workspace_dir / "Flow.Dataflow"
+    item_path.mkdir()
+    (item_path / "mashup.pq").write_text('shared Source = "source-dataflow-id";', encoding="utf-8")
+    (item_path / "queryMetadata.json").write_text('{"options":{"old":"dev"}}', encoding="utf-8")
+    item = Item(dataflow_type, "Flow", "", "", logical_id="flow-logical-id", path=item_path)
+    item.collect_item_files()
+    source = Item(dataflow_type, "Source", "", "source-deployed-id", logical_id="source-logical-id")
+    workspace.repository_items = {dataflow_type: {"Flow": item, "Source": source}}
+    workspace.dataflow_dependencies = {
+        "Flow": {
+            "source_name": "Source",
+            "source_workspace_id": "source-workspace-id",
+            "source_id": "source-dataflow-id",
+        }
+    }
+    workspace.environment_parameter = {
+        "key_value_replace": [
+            {"find_key": "$.options", "replace_value": {"_ALL_": {"new": "dev"}}},
+            {
+                "find_key": "$.options.new" if strict_key_exists else "$.options.old",
+                "replace_value": {"_ALL_": "prod"},
+                "match_policy": "strict",
+            },
+        ]
+    }
+    before = {file.name: file.contents for file in item.item_files}
+    workspace.endpoint.invoke.reset_mock()
+    hook = MagicMock(wraps=process_dataflow_file)
+
+    def publish():
+        if bulk:
+            publisher = SimpleNamespace(
+                item_type=dataflow_type, func_process_file=hook, get_definition_options=lambda _: None
+            )
+            workspace._publish_items([(item.name, item, publisher)])
+        else:
+            workspace._publish_item(item.name, item.type, func_process_file=hook)
+
+    if strict_key_exists:
+        publish()
+        published = {file.name: file.contents for file in item.item_files}
+        assert json.loads(published["queryMetadata.json"]) == {"options": {"new": "prod"}}
+        expected_source = "source-logical-id" if bulk else "source-deployed-id"
+        assert expected_source in published["mashup.pq"]
+        workspace.endpoint.invoke.assert_called_once()
+    else:
+        with pytest.raises(ParameterFileError, match="found no match"):
+            publish()
+        assert {file.name: file.contents for file in item.item_files} == before
+        workspace.endpoint.invoke.assert_not_called()
+    assert sorted(call.args[2].name for call in hook.call_args_list) == sorted(before)
+    assert all(call.args[2] is not file for call in hook.call_args_list for file in item.item_files)
+
+
+def test_report_strict_rule_sees_by_connection_preprocessing(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
+):
+    workspace = patched_fabric_workspace(valid_workspace_id, str(temp_workspace_dir))
+    report_path = temp_workspace_dir / "Report.Report"
+    report_path.mkdir()
+    (report_path / "definition.pbir").write_text(
+        '{"datasetReference":{"byPath":{"path":"../Model.SemanticModel"}}}', encoding="utf-8"
+    )
+    report = Item("Report", "Report", "", "", logical_id="report-logical-id", path=report_path)
+    report.collect_item_files()
+    model_path = temp_workspace_dir / "Model.SemanticModel"
+    model_path.mkdir()
+    model = Item(
+        "SemanticModel",
+        "Model",
+        "",
+        "model-deployed-id",
+        logical_id="model-logical-id",
+        path=model_path.resolve(),
+    )
+    workspace.repository_items = {"Report": {"Report": report}, "SemanticModel": {"Model": model}}
+    workspace.environment_parameter = {
+        "key_value_replace": [
+            {
+                "find_key": "$.datasetReference.byConnection.name",
+                "replace_value": {"_ALL_": "ProdSource"},
+                "match_policy": "strict",
+            }
+        ]
+    }
+
+    ReportPublisher(workspace).publish_one(report.name, report)
+
+    reference = json.loads(report.item_files[0].contents)["datasetReference"]
+    assert reference["byConnection"]["name"] == "ProdSource"
+    assert "byPath" not in reference
 
 
 @pytest.mark.parametrize(
@@ -2652,7 +2756,7 @@ def test_publish_non_variable_library_calls_all_replacements(
 
     with (
         patch.object(workspace, "_replace_logical_ids", side_effect=lambda x: x) as mock_logical,
-        patch.object(workspace, "_replace_parameters", side_effect=lambda file, _: file.contents) as mock_params,
+        patch.object(workspace, "_replace_find_values", side_effect=lambda contents, *_: contents) as mock_params,
         patch.object(workspace, "_replace_workspace_ids", side_effect=lambda contents, _item_obj: contents) as mock_ws,
     ):
         workspace._publish_item(item_name=item_name, item_type=item_type)
@@ -2756,7 +2860,7 @@ def test_publish_reflex_enables_reflex_workspace_id_replacement(
 
     with (
         patch.object(workspace, "_replace_logical_ids", side_effect=lambda contents: contents),
-        patch.object(workspace, "_replace_parameters", side_effect=lambda file, _: file.contents),
+        patch.object(workspace, "_replace_find_values", side_effect=lambda contents, *_: contents),
         patch.object(workspace, "_replace_workspace_ids", side_effect=lambda contents, _item_obj: contents) as mock_ws,
     ):
         workspace._publish_item(item_name="TestActivator", item_type="Reflex")

@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING, Optional
 
 if TYPE_CHECKING:
@@ -24,11 +26,13 @@ _TMDL_EXPRESSION_DECLARATION_REGEX = re.compile(
     rf"^expression[ \t]+{_TMDL_DECLARATION_NAME_PATTERN}[ \t]*=(?P<rest>.*)$", re.IGNORECASE
 )
 _TMDL_DATASOURCE_DECLARATION_REGEX = re.compile(
-    r"^dataSource[ \t]+(?P<name>'(?:[^']|'')*'|[^'\s][^']*?)[ \t]*$", re.IGNORECASE
+    rf"^dataSource[ \t]+{_TMDL_DECLARATION_NAME_PATTERN}(?:[ \t]*=[ \t]*(?:provider|structured))?[ \t]*$",
+    re.IGNORECASE,
 )
-_M_LITERAL_PATTERN = r'"(?:[^"]|"")*"|#[A-Za-z]+[ \t]*\([^()]*\)|[^\s\[\]"]+'
-_M_PARAMETER_VALUE_REGEX = re.compile(rf"[ \t]*(?P<literal>{_M_LITERAL_PATTERN})[ \t]+meta[ \t]*\[", re.IGNORECASE)
-_M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\bIsParameterQuery[ \t]*=[ \t]*true\b", re.IGNORECASE)
+_M_LITERAL_PATTERN = r'"(?:[^"\r\n]|"")*"|#[A-Za-z]+[ \t]*\([^\r\n()]*\)|[^\s\[\]"]+'
+_M_PARAMETER_VALUE_REGEX = re.compile(rf"[ \t]*(?P<literal>{_M_LITERAL_PATTERN})\s+meta\s*\[", re.IGNORECASE)
+_M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
+_M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')
 _TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -159,7 +163,26 @@ def _indent_width(line: str) -> int:
 # Expression parameter handling
 
 
-def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: int) -> Optional[tuple[int, re.Match]]:
+def _is_parameter_query(meta: str) -> bool:
+    """Check for the parameter marker in a top-level field of the M metadata record."""
+    depth = 0
+    field_start = 0
+    is_parameter = False
+    for token in _M_META_TOKEN_REGEX.finditer(meta):
+        symbol = token.group()
+        if depth == 0 and symbol in (",", "]"):
+            is_parameter |= _M_IS_PARAMETER_QUERY_REGEX.fullmatch(meta[field_start : token.start()]) is not None
+            if symbol == "]":
+                return is_parameter
+            field_start = token.end()
+        elif symbol in ("[", "(", "{"):
+            depth += 1
+        elif symbol in ("]", ")", "}"):
+            depth -= 1
+    return False
+
+
+def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: int) -> Optional[tuple[int, int, int]]:
     """
     Locates the parameter literal of a TMDL expression declared on ``decl_index``.
 
@@ -167,30 +190,19 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
     and inside a triple-backtick block.
 
     Returns:
-        A tuple of (line index, literal match) when the expression is a parameter query, otherwise None.
+        The line index and literal start and end columns, or None for other expressions.
     """
-    decl_line = bodies[decl_index]
-    rest = decl_line[rest_start:]
-    candidates: list[tuple[int, int]] = []
-
-    stripped_rest = rest.strip()
-    if stripped_rest and not stripped_rest.startswith("```"):
-        # Value on the same line as the declaration
-        candidates.append((decl_index, rest_start))
-        body_end = decl_index + 1
-    else:
-        # Multiline expressions end at the closing fence or the next dedented declaration
-        fenced = stripped_rest.startswith("```")
-        if fenced and stripped_rest != "```":
-            candidates.append((decl_index, rest_start + rest.index("```") + 3))
-
+    rest = bodies[decl_index][rest_start:].strip()
+    line_index, column = decl_index, rest_start
+    body_end = decl_index + 1
+    if not rest or rest == "```":
+        fenced = rest == "```"
+        line_index, column = body_end, 0
         body_indent = None
-        body_end = decl_index + 1
         for index in range(decl_index + 1, len(bodies)):
             line = bodies[index]
             if fenced:
                 if line.strip() == "```":
-                    body_end = index
                     break
             elif line.strip():
                 indent = _indent_width(line)
@@ -200,25 +212,21 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
                     body_indent = indent
                 elif indent < body_indent:
                     break
-            candidates.append((index, 0))
             body_end = index + 1
+        while line_index < body_end and not bodies[line_index].strip():
+            line_index += 1
 
-    for line_index, start in candidates:
-        match = _M_PARAMETER_VALUE_REGEX.match(bodies[line_index], start)
-        if not match:
-            continue
-        # The meta record follows the literal and may continue on subsequent body lines
-        meta_text = bodies[line_index][match.end() - 1 :] + "\n" + "\n".join(bodies[line_index + 1 : body_end])
-        meta_text = meta_text.split("]", 1)[0]
-        if _M_IS_PARAMETER_QUERY_REGEX.search(meta_text):
-            return line_index, match
+    if line_index >= body_end:
         return None
-
+    body = "\n".join([bodies[line_index][column:], *bodies[line_index + 1 : body_end]])
+    match = _M_PARAMETER_VALUE_REGEX.match(body)
+    if match and _is_parameter_query(body[match.end() :]):
+        return line_index, column + match.start("literal"), column + match.end("literal")
     return None
 
 
 def _replace_tmdl_expression(
-    bodies: list[str], key: TmdlFindKey, new_value: object, count_only: bool, file_label: str
+    bodies: list[str], key: TmdlFindKey, resolve_value: Optional[Callable[[], object]], file_label: str
 ) -> int:
     """Replaces the literal of top-level parameter expressions named ``key.name``. Returns the match count."""
     count = 0
@@ -235,14 +243,14 @@ def _replace_tmdl_expression(
             continue
 
         count += 1
-        if count_only:
+        if resolve_value is None:
             continue
 
-        line_index, match = found
-        current = match.group("literal")
-        formatted = _format_tmdl_value(new_value, current, quote_bare_strings=True)
+        line_index, start, end = found
         target = bodies[line_index]
-        bodies[line_index] = target[: match.start("literal")] + formatted + target[match.end("literal") :]
+        current = target[start:end]
+        formatted = _format_tmdl_value(resolve_value(), current, quote_bare_strings=True)
+        bodies[line_index] = target[:start] + formatted + target[end:]
         logger.debug(f"Replacing TMDL expression '{key.name}' value {current} with {formatted} in {file_label}")
 
     return count
@@ -263,7 +271,7 @@ def _direct_children(bodies: list[str], start: int, end: int, parent_indent: int
 
 
 def _replace_tmdl_datasource(
-    bodies: list[str], key: TmdlFindKey, new_value: object, count_only: bool, file_label: str
+    bodies: list[str], key: TmdlFindKey, resolve_value: Optional[Callable[[], object]], file_label: str
 ) -> int:
     """Replaces a scalar property value under a top-level ``dataSource`` declaration. Returns the match count."""
     count = 0
@@ -303,10 +311,10 @@ def _replace_tmdl_datasource(
                 if not prop_match:
                     continue
                 count += 1
-                if count_only:
+                if resolve_value is None:
                     continue
                 current = prop_match.group("value")
-                formatted = _format_tmdl_value(new_value, current, quote_bare_strings=False)
+                formatted = _format_tmdl_value(resolve_value(), current, quote_bare_strings=False)
                 bodies[child] = (
                     child_line[: prop_match.start("value")] + formatted + child_line[prop_match.end("value") :]
                 )
@@ -348,22 +356,20 @@ def replace_key_value_tmdl(
     if key is None:
         return content, 0
 
-    replace_value_dict = process_environment_key(workspace_obj.environment, param_dict["replace_value"])
+    replace_value_dict = process_environment_key(workspace_obj.environment, dict(param_dict["replace_value"]))
     if workspace_obj.environment not in replace_value_dict:
         return content, 0
 
-    new_value = None
-    if not count_only:
-        # Counting only must not resolve dynamic values or prepare a replacement
+    @cache
+    def resolve_value() -> object:
         new_value = replace_value_dict[workspace_obj.environment]
-        if isinstance(new_value, str):
-            new_value = extract_replace_value(workspace_obj, new_value)
+        return extract_replace_value(workspace_obj, new_value) if isinstance(new_value, str) else new_value
 
     # Set aside a UTF-8 BOM so top-level declarations on the first line are matched
     bom = "\ufeff" if content.startswith("\ufeff") else ""
     bodies, endings = _split_tmdl_lines(content[len(bom) :])
     replacer = _replace_tmdl_expression if key.kind == "expression" else _replace_tmdl_datasource
-    count = replacer(bodies, key, new_value, count_only, file_label)
+    count = replacer(bodies, key, None if count_only else resolve_value, file_label)
 
     if count_only or count == 0:
         return content, count

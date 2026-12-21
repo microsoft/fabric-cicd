@@ -111,7 +111,7 @@ Use `key_value_replace` to replace values by key or path, such as a notebook ID 
 
 TMDL paths apply only to `.tmdl` files; JSONPath applies to JSON and YAML files. TMDL paths do not support Semantic Model definitions in `model.bim` (TMSL) format; use JSONPath for those files.
 
-- `expression.<Name>` targets a top-level Power Query parameter. Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified. The value may be on the same line as the expression name, on the next line, or inside a fenced code block.
+- `expression.<Name>` targets a top-level Power Query parameter. Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified. The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body.
 - `dataSource.<Name>.<property>[.<property>...]` targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`.
 
 Names containing spaces, dots, or other special characters must be single-quoted (for example, `expression.'Server Name'`). Use `''` to represent a literal single quote in a name. Name matching is case-insensitive, as in Power BI.
@@ -469,9 +469,13 @@ Applies only to `key_value_replace` entries, with both JSONPath and TMDL `find_k
 | `lenient` (default) | Log at debug level; leave the item unchanged | Replace the match | Log a warning listing the matching files; replace all matches |
 | `strict` | Raise an error; make no replacement | Replace the match | Raise an error listing the matching files; make no replacement |
 
-**How matches are counted.** Matches are counted per item across files that pass the entry's `item_type`, `item_name`, and `file_path` filters and support the `find_key` format (JSON or YAML for JSONPath; `.tmdl` for TMDL paths). Items with no applicable files and entries without a `replace_value` for the target environment are skipped.
+**How matches are counted.** Matches are counted per item across files that pass the entry's `item_type`, `item_name`, and `file_path` filters and support the `find_key` format (JSON or YAML for JSONPath; `.tmdl` for TMDL paths). Counts use the contents after publishing has preprocessed the files. **Rule order matters:** each entry sees the result of earlier `key_value_replace` entries. Items with no applicable files and entries without a `replace_value` for the target environment are skipped.
 
 **When `strict` fails.** The check runs just before the item is published. The error identifies the entry, `find_key`, and item. The failing item is not published, and items published earlier in the same run are not rolled back.
+
+For a Lakehouse, strict counts include its parameterized definition files and enabled shortcut metadata, counting each file once before the first Lakehouse write. In standard publishing, shortcut rules through the last applicable strict rule run before that write. Deploy any `$items` targets needed by those rules first. Later shortcut rules, and shortcut files with only lenient rules, are still processed in the post-publish phase.
+
+Bulk dependency planning can reject a missing `$items` target based on a rule's file and item filters, even when its `find_key` would match nothing. At replacement time, a `key_value_replace` rule with no matches does not resolve its replacement value.
 
 **Limit the scope of `strict`.** Use `item_name` or `file_path` to narrow where the rule applies. Without filters, every item being published that has applicable files must have exactly one match, and validation logs a warning.
 

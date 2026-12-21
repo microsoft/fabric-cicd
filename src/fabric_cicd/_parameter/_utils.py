@@ -24,6 +24,7 @@ import fabric_cicd.constants as constants
 from fabric_cicd import FabricWorkspace
 from fabric_cicd._common._check_utils import check_valid_json_content, check_valid_yaml_content
 from fabric_cicd._common._exceptions import InputError, ParameterFileError, ParsingError
+from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._parameter._tmdl import replace_key_value_tmdl
 from fabric_cicd.constants import ItemType
@@ -667,7 +668,7 @@ def replace_key_value(
 
     # Extract the jsonpath expression from the find_key attribute of the param_dict
     jsonpath_expr = parse(param_dict["find_key"])
-    replace_value_dict = process_environment_key(workspace_obj.environment, param_dict["replace_value"])
+    replace_value_dict = process_environment_key(workspace_obj.environment, dict(param_dict["replace_value"]))
     if env not in replace_value_dict:
         return content, 0
 
@@ -739,37 +740,67 @@ def apply_key_value_replace(
     return content, None
 
 
-def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item, files: list) -> None:
-    """Enforce each key_value_replace match_policy across the applicable files of an item."""
+def _has_key_value_for_environment(workspace_obj: FabricWorkspace, rule: dict) -> bool:
+    replace_value = rule.get("replace_value")
+    return isinstance(replace_value, dict) and workspace_obj.environment in process_environment_key(
+        workspace_obj.environment, dict(replace_value)
+    )
+
+
+def last_strict_jsonpath_rule(workspace_obj: FabricWorkspace, item_obj: Item, file: File) -> int:
+    """Return the last strict JSONPath rule in scope for a file, or zero if none apply."""
+    for index, rule in reversed(list(enumerate(workspace_obj.environment_parameter.get("key_value_replace") or [], 1))):
+        if (
+            rule.get("match_policy", "").lower() == "strict"
+            and rule["find_key"].strip().startswith("$")
+            and _has_key_value_for_environment(workspace_obj, rule)
+            and check_replacement(
+                *extract_parameter_filters(workspace_obj, rule), item_obj.type, item_obj.name, file.file_path
+            )
+        ):
+            return index
+    return 0
+
+
+def replace_item_key_values(
+    workspace_obj: FabricWorkspace,
+    item_obj: Item,
+    files: list[File],
+    *,
+    rule_limits: Optional[dict[Path, int]] = None,
+    after_rule: int = 0,
+) -> None:
+    """Apply ordered key-value rules to staged files, validating each rule's item-wide match count."""
     entries = workspace_obj.environment_parameter.get("key_value_replace") or []
     if not isinstance(entries, list):
         return
 
     multiple_entries = len(entries) > 1
     for entry_num, parameter_dict in enumerate(entries, start=1):
-        replace_value = parameter_dict.get("replace_value")
-        if not isinstance(replace_value, dict):
-            continue
-        # Normalize a copy because process_environment_key rewrites a lone _ALL_ key
-        if workspace_obj.environment not in process_environment_key(workspace_obj.environment, dict(replace_value)):
+        if entry_num <= after_rule or not _has_key_value_for_environment(workspace_obj, parameter_dict):
             continue
 
         input_type, input_name, input_path = extract_parameter_filters(workspace_obj, parameter_dict)
         in_scope = False
-        matched_files: list[tuple[str, int]] = []
-        # Count across filtered files without mutating their contents
+        matched_files: list[tuple[File, int]] = []
+        policy = str(parameter_dict.get("match_policy", "lenient")).lower()
+        strict = policy == "strict"
         for file in files:
+            if rule_limits and entry_num > rule_limits.get(file.file_path, len(entries)):
+                continue
             if not check_replacement(input_type, input_name, input_path, item_obj.type, item_obj.name, file.file_path):
                 continue
-            _, count = apply_key_value_replace(
-                workspace_obj, parameter_dict, file.contents, file.file_path, count_only=True
+            updated, count = apply_key_value_replace(
+                workspace_obj, parameter_dict, file.contents, file.file_path, count_only=strict
             )
             if count is None:
                 # This rule targets another file format, so it is not part of the total
                 continue
             in_scope = True
             if count:
-                matched_files.append((file.relative_path, count))
+                matched_files.append((file, count))
+                if not strict:
+                    file.contents = updated
 
         if not in_scope:
             continue
@@ -777,16 +808,19 @@ def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item,
         # Match policy applies to the item's combined count, not to each file separately
         total = sum(count for _, count in matched_files)
         if total == 1:
+            if strict:
+                # All other files had zero matches. Resolve only the validated replacement.
+                file = matched_files[0][0]
+                file.contents, _ = apply_key_value_replace(workspace_obj, parameter_dict, file.contents, file.file_path)
             continue
 
         find_key = parameter_dict.get("find_key")
         entry_label = f"key_value_replace {entry_num}" if multiple_entries else "key_value_replace"
         item_label = f"{item_obj.type} '{item_obj.name}'"
-        policy = str(parameter_dict.get("match_policy", "lenient")).lower()
-        files_detail = ", ".join(f"{path} ({count})" for path, count in matched_files)
+        files_detail = ", ".join(f"{file.relative_path} ({count})" for file, count in matched_files)
 
         # Strict mode blocks publish; lenient mode reports the count and proceeds
-        if policy == "strict":
+        if strict:
             if total == 0:
                 msg = (
                     f"{entry_label} with match_policy 'strict': find_key '{find_key}' found no match in "
