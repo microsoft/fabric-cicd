@@ -830,35 +830,15 @@ class FabricWorkspace:
 
         item_guid = item.guid
         item_description = item.description
-        item_files = item.item_files
 
         metadata_body = {"displayName": item_name, "type": item_type, "description": item_description}
 
         # Only shell deployment, no definition support (item_type can be overridden via kwargs)
         shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
 
-        definition_files = (
-            []
-            if shell_only_publish
-            else [file for file in item_files if not re.match(exclude_path, file.relative_path)]
-        )
-        shortcut = None
-        if (
-            item_type == ItemType.LAKEHOUSE.value
-            and FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value in constants.FEATURE_FLAG
-        ):
-            from fabric_cicd._items._shortcuts import get_shortcut_file
-
-            shortcut = get_shortcut_file(item)
-        try:
-            item_payload = self._prepare_publish_files(
-                item, definition_files, func_process_file, standard=True, shortcut=shortcut
-            )
-        except (ParameterFileError, ParsingError, ValueError):
-            if item_type in (ItemType.LAKEHOUSE.value, ItemType.SEMANTIC_MODEL.value):
-                # Post-publish hooks still run after an item failure.
-                item.skip_publish = True
-            raise
+        item_payload = kwargs.get("prepared_payload")
+        if item_payload is None:
+            item_payload = self._prepare_item_payload(item_name, item_type, exclude_path, func_process_file, **kwargs)
 
         if shell_only_publish:
             combined_body = metadata_body
@@ -1066,6 +1046,46 @@ class FabricWorkspace:
         for part in parts:
             part["path"] = f"{path_prefix}/{part['path']}"
         return parts
+
+    def _prepare_item_payload(
+        self,
+        item_name: str,
+        item_type: str,
+        exclude_path: str = r"^(?!.*)",
+        func_process_file: Optional[callable] = None,
+        **kwargs,
+    ) -> list[dict]:
+        """
+        Prepares and validates an item's standard-publish definition parts without writing anything.
+
+        Raises the strict match-policy error before any publish request, so callers can validate an item
+        before side effects (for example, pausing Eventstream sources) and pass the result to
+        ``_publish_item`` as ``prepared_payload``.
+        """
+        item = self.repository_items[item_type][item_name]
+        shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
+        definition_files = (
+            []
+            if shell_only_publish
+            else [file for file in item.item_files if not re.match(exclude_path, file.relative_path)]
+        )
+        shortcut = None
+        if (
+            item_type == ItemType.LAKEHOUSE.value
+            and FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value in constants.FEATURE_FLAG
+        ):
+            from fabric_cicd._items._shortcuts import get_shortcut_file
+
+            shortcut = get_shortcut_file(item)
+        try:
+            return self._prepare_publish_files(
+                item, definition_files, func_process_file, standard=True, shortcut=shortcut
+            )
+        except (ParameterFileError, ParsingError, ValueError):
+            if item_type in (ItemType.LAKEHOUSE.value, ItemType.SEMANTIC_MODEL.value):
+                # Post-publish hooks still run after an item failure.
+                item.skip_publish = True
+            raise
 
     def _prepare_publish_files(
         self,

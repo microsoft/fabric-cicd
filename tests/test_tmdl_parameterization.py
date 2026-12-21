@@ -235,6 +235,10 @@ class TestReplaceKeyValueTmdl:
             ("expression.IsTest", "FALSE", "= true meta", "= false meta"),
             ("expression.RowLimit", "abc", "\t\t100 meta", '\t\t"abc" meta'),
             ("expression.Server", 42, '= "dev.sql" meta', '= "42" meta'),
+            ("expression.RowLimit", "#prod", "\t\t100 meta", '\t\t"#prod" meta'),
+            ("expression.RowLimit", "#date(2025, 1, 1) junk", "\t\t100 meta", '\t\t"#date(2025, 1, 1) junk" meta'),
+            ("expression.RowLimit", "#duration(1, 0, 0, 0)", "\t\t100 meta", "\t\t#duration(1, 0, 0, 0) meta"),
+            ("expression.RowLimit", "#infinity", "\t\t100 meta", "\t\t#infinity meta"),
         ],
     )
     def test_value_formatting_by_type(self, tmdl_workspace, find_key, value, old, new):
@@ -294,6 +298,74 @@ class TestReplaceKeyValueTmdl:
 
         assert count == 1
         assert result == f"dataSource Src\n\tconnectionString: {expected}\n"
+
+    @pytest.mark.parametrize("quoted", [True, False])
+    @pytest.mark.parametrize("value", ["a\nb", "a\r\nb", "a\rb"])
+    def test_datasource_value_rejects_line_breaks(self, tmdl_workspace, quoted, value):
+        current = '"dev"' if quoted else "dev"
+        content = f"dataSource Src\n\tconnectionString: {current}\n"
+        with pytest.raises(ValueError, match="cannot contain line breaks"):
+            self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
+        assert self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content, count_only=True) == (
+            content,
+            1,
+        )
+
+    def test_declarations_inside_fenced_bodies_are_ignored(self, tmdl_workspace):
+        content = (
+            'expression Server = "dev.sql" meta [IsParameterQuery=true]\n'
+            "\n"
+            "expression Helper = ```\n"
+            "\t\t/*\n"
+            'expression Server = "commented.sql" meta [IsParameterQuery=true]\n'
+            "dataSource Src\n"
+            "\tconnectionString: commented\n"
+            "\t\t*/\n"
+            "\t\tlet Source = 1 in Source\n"
+            "\t\t```\n"
+            "\n"
+            "dataSource Src\n"
+            "\tconnectionString: dev\n"
+        )
+
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert count == 1
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", "prod", result)
+        assert count == 1
+        assert result == content.replace('"dev.sql"', '"prod.sql"').replace(
+            "\tconnectionString: dev\n", "\tconnectionString: prod\n"
+        )
+
+    @pytest.mark.parametrize(
+        "meta",
+        [
+            '[IsParameterQuery=true /* comment */, Type="Text"]',
+            '[/* lead */ IsParameterQuery /* mid */ = true, Type="Text"]',
+        ],
+    )
+    def test_metadata_comments_are_ignored(self, tmdl_workspace, meta):
+        content = f'expression Server = "dev.sql" meta {meta}\n'
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert count == 1
+        assert result == content.replace('"dev.sql"', '"prod.sql"')
+
+    def test_metadata_line_comment_in_multiline_body_is_ignored(self, tmdl_workspace):
+        content = 'expression Server =\n\t\t"dev.sql" meta [Type="Text", // trailing\n\t\t\tIsParameterQuery=true]\n'
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
+        assert count == 1
+        assert result == content.replace('"dev.sql"', '"prod.sql"')
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            'expression Server = "dev.sql" meta [Note="IsParameterQuery=true", Type="Text"]\n',
+            'expression Server = "dev.sql" meta [Note="/* x */ IsParameterQuery=true", Type="Text"]\n',
+            'expression Server = "dev.sql" meta [/* IsParameterQuery=true */ Type=1]\n',
+            'expression Server =\n\t\t"dev.sql" meta [// IsParameterQuery=true\n\t\t\tType=1]\n',
+        ],
+    )
+    def test_metadata_comment_like_text_does_not_mark_parameter(self, tmdl_workspace, content):
+        assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
 
     def test_datasource_and_expression_formatting_are_independent(self, tmdl_workspace):
         content = (

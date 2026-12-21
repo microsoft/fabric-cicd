@@ -130,9 +130,12 @@ class EventstreamPublisher(ItemPublisher):
             return
         attempted: list[_SourcePauseAttempt] = []
         pause_or_publish_failed = True
+        workspace = self.fabric_workspace_obj
+        # Validate parameterization before pausing so a rejected deployment never touches live sources.
+        payload = workspace._prepare_item_payload(item_name, self.item_type)
         try:
             self.pause_sources([item], attempted)
-            super().publish_one(item_name, item)
+            workspace._publish_item(item_name=item_name, item_type=self.item_type, prepared_payload=payload)
             pause_or_publish_failed = False
         finally:
             try:

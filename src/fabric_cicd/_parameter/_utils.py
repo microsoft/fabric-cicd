@@ -685,7 +685,7 @@ def replace_key_value(
                 processed_value = replace_value_dict[env]
                 if isinstance(processed_value, str):
                     processed_value = extract_replace_value(workspace_obj, processed_value)
-                match.full_path.update(data, processed_value)
+                data = match.full_path.update(data, processed_value)
                 replacement_made = True
                 logger.debug(
                     f"Value: {match.value} found at path: {match.full_path} to be replaced with value: {processed_value}"

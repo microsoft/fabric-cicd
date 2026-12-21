@@ -36,6 +36,10 @@ _M_LITERAL_PATTERN = r'"(?:[^"\r\n]|"")*"|#[A-Za-z]+[ \t]*\([^\r\n()]*\)|[^\s\[\
 _M_PARAMETER_VALUE_REGEX = re.compile(rf"[ \t]*(?P<literal>{_M_LITERAL_PATTERN})\s+meta\s*\[", re.IGNORECASE)
 _M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
 _M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')
+_M_INTRINSIC_LITERAL_REGEX = re.compile(
+    r"#(?:date|datetime|datetimezone|time|duration|binary|table)[ \t]*\([^\r\n]*\)|#infinity|#nan"
+)
+_TMDL_FENCE_OPEN_REGEX = re.compile(r"=[ \t]*```[ \t]*$")
 _TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -123,7 +127,7 @@ def _format_m_value(new_value: object, current_literal: str) -> str:
     Formats a replacement value for an M expression literal.
 
     - Quoted M text escapes ``#(``, quotes, carriage returns, line feeds, and tabs.
-    - Booleans (lowercased), numbers, ``null`` and ``#...`` literals (other than ``#(``) are written raw.
+    - Booleans (lowercased), numbers, ``null`` and M intrinsic literals such as ``#date(...)`` are written raw.
     - Other strings are written as quoted M text.
     """
     text = _scalar_text(new_value)
@@ -136,7 +140,7 @@ def _format_m_value(new_value: object, current_literal: str) -> str:
 
     if text.lower() in ("true", "false", "null"):
         return text.lower()
-    if (text.startswith("#") and not text.startswith("#(")) or _TMDL_NUMBER_REGEX.fullmatch(text):
+    if _M_INTRINSIC_LITERAL_REGEX.fullmatch(text) or _TMDL_NUMBER_REGEX.fullmatch(text):
         return text
 
     return _quote_m_text(text)
@@ -148,8 +152,12 @@ def _format_datasource_value(new_value: object, current_literal: str) -> str:
 
     Strings are written verbatim (no case changes or M escaping); quoted values only double embedded quotes.
     Actual booleans and None are written as ``true``/``false``/``null``; numbers use their string form.
+    Line breaks are rejected because TMDL scalar properties must stay on one line.
     """
     text = _scalar_text(new_value)
+    if "\r" in text or "\n" in text:
+        msg = "TMDL dataSource property values cannot contain line breaks"
+        raise ValueError(msg)
 
     if current_literal.startswith('"'):
         return '"' + text.replace('"', '""') + '"'
@@ -189,21 +197,41 @@ def _indent_width(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
+def _fenced_body_lines(bodies: list[str]) -> set[int]:
+    """Returns the line indexes inside triple-backtick bodies, which never contain top-level declarations."""
+    fenced: set[int] = set()
+    index = 0
+    while index < len(bodies):
+        if _TMDL_FENCE_OPEN_REGEX.search(bodies[index]):
+            index += 1
+            while index < len(bodies) and bodies[index].strip() != "```":
+                fenced.add(index)
+                index += 1
+        index += 1
+    return fenced
+
+
 # Expression parameter handling
 
 
 def _is_parameter_query(meta: str) -> bool:
-    """Check for the parameter marker in a top-level field of the M metadata record."""
+    """Check for the parameter marker in a top-level field of the M metadata record, ignoring comments."""
     depth = 0
-    field_start = 0
+    field_parts: list[str] = []
+    cursor = 0
     is_parameter = False
     for token in _M_META_TOKEN_REGEX.finditer(meta):
         symbol = token.group()
-        if depth == 0 and symbol in (",", "]"):
-            is_parameter |= _M_IS_PARAMETER_QUERY_REGEX.fullmatch(meta[field_start : token.start()]) is not None
+        if symbol.startswith(("//", "/*")):
+            field_parts.append(meta[cursor : token.start()] + " ")
+            cursor = token.end()
+        elif depth == 0 and symbol in (",", "]"):
+            field = "".join(field_parts) + meta[cursor : token.start()]
+            is_parameter |= _M_IS_PARAMETER_QUERY_REGEX.fullmatch(field) is not None
             if symbol == "]":
                 return is_parameter
-            field_start = token.end()
+            field_parts = []
+            cursor = token.end()
         elif symbol in ("[", "(", "{"):
             depth += 1
         elif symbol in ("]", ")", "}"):
@@ -259,7 +287,10 @@ def _replace_tmdl_expression(
 ) -> int:
     """Replaces the literal of top-level parameter expressions named ``key.name``. Returns the match count."""
     count = 0
+    fenced = _fenced_body_lines(bodies)
     for index, line in enumerate(bodies):
+        if index in fenced:
+            continue
         decl = _TMDL_EXPRESSION_DECLARATION_REGEX.match(line)
         if not decl or _unquote_tmdl_name(decl.group("name")).lower() != key.name.lower():
             continue
@@ -332,7 +363,10 @@ def _replace_tmdl_datasource(
     """Replaces a scalar property value under a top-level ``dataSource`` declaration. Returns the match count."""
     count = 0
     found_in_json = False
+    fenced = _fenced_body_lines(bodies)
     for index, line in enumerate(bodies):
+        if index in fenced:
+            continue
         decl = _TMDL_DATASOURCE_DECLARATION_REGEX.match(line)
         if not decl or _unquote_tmdl_name(decl.group("name")).lower() != key.name.lower():
             continue

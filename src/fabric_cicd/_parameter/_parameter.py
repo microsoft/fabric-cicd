@@ -799,12 +799,17 @@ class Parameter:
             return False, constants.PARAMETER_MSGS["invalid key_value_replace find_key"].format(find_key)
 
         try:
+            from jsonpath_ng import Root
+
             # jsonpath_ng.ext.parse supports extended JSONPath (dot/bracket)
             from jsonpath_ng.ext import parse
 
-            parse(find_key)
+            expression = parse(find_key)
         except Exception as e:
             return False, f"Invalid JSONPath expression '{find_key}': {e}"
+
+        if isinstance(expression, Root):
+            return False, f"Invalid JSONPath expression '{find_key}': the document root cannot be replaced"
 
         return True, "Valid JSONPath"
 

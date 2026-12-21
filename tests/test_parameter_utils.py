@@ -1402,6 +1402,15 @@ class TestParameterUtilities:
         with pytest.raises(ValueError, match="Expecting property name"):
             replace_key_value(mock_workspace, param_dict, "{invalid json}", "dev")
 
+    def test_replace_key_value_keeps_replaced_document_root(self, mock_workspace):
+        """A root match reports a change only if the returned document actually reflects it."""
+        param_dict = {"find_key": "$", "replace_value": {"dev": {"replaced": True}}}
+
+        result, count = replace_key_value(mock_workspace, param_dict, '{"original": 1}', "dev")
+
+        assert count == 1
+        assert json.loads(result) == {"replaced": True}
+
     def test_replace_key_value_with_items_notation(self, mock_workspace):
         """Test replace_key_value function with $items notation."""
         # Mock the workspace to return item attributes

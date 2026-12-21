@@ -2666,6 +2666,13 @@ def test_validate_key_value_find_key_requires_root(empty_parameter):
     assert "must be an absolute JSONPath" in msg
 
 
+@pytest.mark.parametrize("find_key", ["$", " $ "])
+def test_validate_key_value_find_key_rejects_document_root(empty_parameter, find_key):
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is False
+    assert "document root cannot be replaced" in msg
+
+
 def test_validate_key_value_find_key_unbalanced_filter(empty_parameter):
     param = {"find_key": '$.variables[?(@.name=="SQL_Server"].value'}
     ok, msg = empty_parameter._validate_key_value_find_key(param)
