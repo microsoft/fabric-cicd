@@ -299,6 +299,18 @@ class TestReplaceKeyValueTmdl:
         assert count == 1
         assert result == f"dataSource Src\n\tconnectionString: {expected}\n"
 
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("  padded  ", '"  padded  "'), (' "q" ', '" ""q"" "'), ("\tlead", '"\tlead"')],
+    )
+    def test_unquoted_datasource_value_with_edge_whitespace_is_quoted(self, tmdl_workspace, value, expected):
+        content = "dataSource Src\n\tconnectionString: dev\n"
+
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
+
+        assert count == 1
+        assert result == f"dataSource Src\n\tconnectionString: {expected}\n"
+
     @pytest.mark.parametrize("quoted", [True, False])
     @pytest.mark.parametrize("value", ["a\nb", "a\r\nb", "a\rb"])
     def test_datasource_value_rejects_line_breaks(self, tmdl_workspace, quoted, value):
@@ -335,6 +347,38 @@ class TestReplaceKeyValueTmdl:
         assert result == content.replace('"dev.sql"', '"prod.sql"').replace(
             "\tconnectionString: dev\n", "\tconnectionString: prod\n"
         )
+
+    def test_description_ending_with_fence_marker_does_not_open_fence(self, tmdl_workspace):
+        content = (
+            "/// The fence syntax starts with = ```\n"
+            'expression Server = "dev" meta [IsParameterQuery=true, Type="Text"]\n'
+            "\tlineageTag: 1a\n"
+        )
+
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod", content)
+
+        assert count == 1
+        assert result == content.replace('"dev"', '"prod"')
+
+    @pytest.mark.parametrize(
+        ("first", "second"),
+        [
+            ('#table({"Name"}, {{"(prod)"}})', '#table({"Name"}, {{"(test)"}})'),
+            ("#date(2025, 6, 30)", '#table({"Name"}, {{"(prod)"}})'),
+            ('#table({"Name"}, {{"(prod)"}})', "abc"),
+        ],
+    )
+    def test_emitted_intrinsic_literal_is_found_by_next_rule(self, tmdl_workspace, first, second):
+        content = 'expression Rows = #table({"Name"}, {{"dev"}}) meta [IsParameterQuery=true, Type="Any"]\n'
+
+        result, count = self._replace(tmdl_workspace, "expression.Rows", first, content)
+        assert count == 1
+        assert result == content.replace('#table({"Name"}, {{"dev"}})', first)
+
+        result, count = self._replace(tmdl_workspace, "expression.Rows", second, result)
+        expected = second if second.startswith("#") else f'"{second}"'
+        assert count == 1
+        assert result == content.replace('#table({"Name"}, {{"dev"}})', expected)
 
     @pytest.mark.parametrize(
         "meta",

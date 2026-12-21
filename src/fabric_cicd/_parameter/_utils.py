@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Optional, Union
 
 import yaml
+from jsonpath_ng import Root
 from jsonpath_ng.ext import parse
 
 import fabric_cicd.constants as constants
@@ -673,6 +674,10 @@ def replace_key_value(
         return content, 0
 
     matches = jsonpath_expr.find(data)
+    # Root-equivalent selectors (e.g. "$ where @" or "$.a.`parent`") would replace the whole document
+    if any(isinstance(match.full_path, Root) for match in matches):
+        msg = f"Invalid JSONPath expression '{param_dict['find_key']}': the document root cannot be replaced"
+        raise ValueError(msg)
     if count_only or not matches:
         return content, len(matches)
 

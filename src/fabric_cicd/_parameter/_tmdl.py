@@ -32,14 +32,19 @@ _TMDL_DATASOURCE_DECLARATION_REGEX = re.compile(
     rf"^dataSource[ \t]+{_TMDL_DECLARATION_NAME_PATTERN}(?:[ \t]*=[ \t]*(?:provider|structured))?[ \t]*$",
     re.IGNORECASE,
 )
-_M_LITERAL_PATTERN = r'"(?:[^"\r\n]|"")*"|#[A-Za-z]+[ \t]*\([^\r\n()]*\)|[^\s\[\]"]+'
-_M_PARAMETER_VALUE_REGEX = re.compile(rf"[ \t]*(?P<literal>{_M_LITERAL_PATTERN})\s+meta\s*\[", re.IGNORECASE)
+_M_QUOTED_TEXT_REGEX = re.compile(r'"(?:[^"\r\n]|"")*"')
+_M_CALL_LITERAL_OPEN_REGEX = re.compile(r"#[A-Za-z]+[ \t]*\(")
+_M_BARE_TOKEN_REGEX = re.compile(r'[^\s\[\]"]+')
+_M_META_START_REGEX = re.compile(r"\s+meta\s*\[", re.IGNORECASE)
 _M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
 _M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')
-_M_INTRINSIC_LITERAL_REGEX = re.compile(
-    r"#(?:date|datetime|datetimezone|time|duration|binary|table)[ \t]*\([^\r\n]*\)|#infinity|#nan"
+_M_INTRINSIC_CALL_NAMES = ("date", "datetime", "datetimezone", "time", "duration", "binary", "table")
+_M_INTRINSIC_KEYWORDS = ("#infinity", "#nan")
+# A fence opens only on an assignment line: an optional keyword, a (quoted) name, then "= ```".
+# Description lines ("///") and other text that merely ends with "= ```" never open a fence.
+_TMDL_FENCE_OPEN_REGEX = re.compile(
+    r"^[ \t]*(?:[A-Za-z]+[ \t]+)?(?:'(?:[^']|'')*'|[^\s'=/][^\s=]*)[ \t]*=[ \t]*```[ \t]*$"
 )
-_TMDL_FENCE_OPEN_REGEX = re.compile(r"=[ \t]*```[ \t]*$")
 _TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -122,12 +127,77 @@ def _scalar_text(new_value: object) -> str:
     return str(new_value)
 
 
+def _scan_m_call_literal(text: str, pos: int) -> Optional[int]:
+    """Returns the end of a single-line ``#name(...)`` literal at ``pos`` with balanced parentheses, or None."""
+    opening = _M_CALL_LITERAL_OPEN_REGEX.match(text, pos)
+    if not opening:
+        return None
+    depth = 1
+    index = opening.end()
+    while index < len(text):
+        char = text[index]
+        if char in "\r\n":
+            return None
+        if char == '"':
+            quoted = _M_QUOTED_TEXT_REGEX.match(text, index)
+            if not quoted:
+                return None
+            index = quoted.end()
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth == 0:
+                return index + 1
+        index += 1
+    return None
+
+
+def _scan_m_literals(text: str, pos: int) -> list[int]:
+    """Returns candidate end positions of the M parameter literal starting at ``pos``, most specific first."""
+    if text.startswith('"', pos):
+        quoted = _M_QUOTED_TEXT_REGEX.match(text, pos)
+        return [quoted.end()] if quoted else []
+    ends = []
+    call_end = _scan_m_call_literal(text, pos)
+    if call_end is not None:
+        ends.append(call_end)
+    bare = _M_BARE_TOKEN_REGEX.match(text, pos)
+    if bare and bare.end() not in ends:
+        ends.append(bare.end())
+    return ends
+
+
+def _match_m_parameter_value(body: str) -> Optional[tuple[int, int, int]]:
+    """Matches ``<literal> meta [`` at the start of ``body``. Returns literal start/end and the meta-record start."""
+    start = len(body) - len(body.lstrip(" \t"))
+    for end in _scan_m_literals(body, start):
+        meta = _M_META_START_REGEX.match(body, end)
+        if meta:
+            return start, end, meta.end()
+    return None
+
+
+def _is_raw_m_literal(text: str) -> bool:
+    """True if ``text`` is a supported unquoted M literal that the reader recognizes as a whole literal."""
+    if text.lower() in ("true", "false", "null") or _TMDL_NUMBER_REGEX.fullmatch(text):
+        return True
+    if text in _M_INTRINSIC_KEYWORDS:
+        return True
+    opening = _M_CALL_LITERAL_OPEN_REGEX.match(text)
+    if not opening or text[1 : opening.end() - 1].rstrip(" \t") not in _M_INTRINSIC_CALL_NAMES:
+        return False
+    return _scan_m_call_literal(text, 0) == len(text)
+
+
 def _format_m_value(new_value: object, current_literal: str) -> str:
     """
     Formats a replacement value for an M expression literal.
 
     - Quoted M text escapes ``#(``, quotes, carriage returns, line feeds, and tabs.
-    - Booleans (lowercased), numbers, ``null`` and M intrinsic literals such as ``#date(...)`` are written raw.
+    - Booleans (lowercased), numbers, ``null`` and M intrinsic literals such as ``#date(...)`` are written raw,
+      but only when the whole value is a single literal that can be read back by a later rule.
     - Other strings are written as quoted M text.
     """
     text = _scalar_text(new_value)
@@ -138,10 +208,8 @@ def _format_m_value(new_value: object, current_literal: str) -> str:
     if new_value is None or isinstance(new_value, (bool, int, float)):
         return text
 
-    if text.lower() in ("true", "false", "null"):
-        return text.lower()
-    if _M_INTRINSIC_LITERAL_REGEX.fullmatch(text) or _TMDL_NUMBER_REGEX.fullmatch(text):
-        return text
+    if _is_raw_m_literal(text):
+        return text.lower() if text.lower() in ("true", "false", "null") else text
 
     return _quote_m_text(text)
 
@@ -151,6 +219,7 @@ def _format_datasource_value(new_value: object, current_literal: str) -> str:
     Formats a replacement value for a dataSource property, preserving the current quoting style.
 
     Strings are written verbatim (no case changes or M escaping); quoted values only double embedded quotes.
+    Values with leading or trailing whitespace are always quoted, because TMDL trims unquoted values.
     Actual booleans and None are written as ``true``/``false``/``null``; numbers use their string form.
     Line breaks are rejected because TMDL scalar properties must stay on one line.
     """
@@ -159,7 +228,7 @@ def _format_datasource_value(new_value: object, current_literal: str) -> str:
         msg = "TMDL dataSource property values cannot contain line breaks"
         raise ValueError(msg)
 
-    if current_literal.startswith('"'):
+    if current_literal.startswith('"') or text != text.strip():
         return '"' + text.replace('"', '""') + '"'
 
     return text
@@ -276,9 +345,9 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
     if line_index >= body_end:
         return None
     body = "\n".join([bodies[line_index][column:], *bodies[line_index + 1 : body_end]])
-    match = _M_PARAMETER_VALUE_REGEX.match(body)
-    if match and _is_parameter_query(body[match.end() :]):
-        return line_index, column + match.start("literal"), column + match.end("literal")
+    match = _match_m_parameter_value(body)
+    if match and _is_parameter_query(body[match[2] :]):
+        return line_index, column + match[0], column + match[1]
     return None
 
 
