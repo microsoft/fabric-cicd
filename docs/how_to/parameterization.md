@@ -4,6 +4,8 @@
 
 To handle environment-specific values committed to git, use a `parameter.yml` file. This file supports programmatically changing values based on the `environment` field passed into the `FabricWorkspace` object. If the environment value is not found in the `parameter.yml` file, any dependent replacements will be skipped. This file should sit in the root of the `repository_directory` folder specified in the FabricWorkspace object.
 
+> **Note:** `.platform` files are excluded from parameterization.
+
 Example of parameter.yml location based on provided repository directory:
 
 ```python
@@ -102,23 +104,8 @@ Use `key_value_replace` to replace values by key or path, such as a notebook ID 
 
 | File format | `find_key` syntax |
 | --- | --- |
-| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. The document root cannot be replaced; target a property within the document. Expressions that match the root, such as `$`, `$ where @`, or ``$.a.`parent` ``, raise an error. |
+| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. JSONPath must target a value within the document, not the entire document; paths that match the whole document are rejected. |
 | TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [TMDL paths](#tmdl-paths). |
-
-`.platform` files are excluded from parameterization.
-
-#### TMDL paths
-
-TMDL paths apply only to `.tmdl` files; JSONPath applies to JSON and YAML files. TMDL paths do not support Semantic Model definitions in `model.bim` (TMSL) format; use JSONPath for those files.
-
-- `expression.<Name>` targets a top-level Power Query parameter. Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified. The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body. Comments inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations.
-- `dataSource.<Name>.<property>[.<property>...]` targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`.
-
-  A structured data source exported by TOM can have a `connectionDetails =` block that contains both embedded JSON and indented TMDL properties. Paths such as `connectionDetails.protocol`, `connectionDetails.address.server`, and `connectionDetails.address.database` target the TMDL properties shown in that export. Members present only in embedded JSON (such as `connectionDetails.authentication` or `connectionDetails.query` in that layout) are unsupported and raise an error. The JSON is not modified.
-
-Names containing spaces, dots, or other special characters must be single-quoted (for example, `expression.'Server Name'`). Use `''` to represent a literal single quote in a name. Name matching is case-insensitive, as in Power BI.
-
-**Value formatting:** If the current value is quoted text, the replacement remains quoted text. Provide the intended replacement text in `parameter.yml` using normal YAML syntax; do not add M-specific escaping. For M expression text, fabric-cicd automatically escapes quotes, line breaks, tabs, and literal M escape sequences. For unquoted expression values, numbers, booleans (`true`/`false`), `null`, and the M intrinsic literals `#date(...)`, `#datetime(...)`, `#datetimezone(...)`, `#time(...)`, `#duration(...)`, `#binary(...)`, `#table(...)`, `#infinity`, and `#nan` are inserted directly when the whole value is a single literal (for example, `#table({"Name"}, {{"prod"}})`); other text, including other values starting with `#` or an intrinsic literal followed by extra text, is quoted automatically. Data source properties preserve their existing quoting style, string casing, and literal `#(` sequences, except that values with leading or trailing whitespace are always quoted so the whitespace is kept. Embedded quotes are doubled in quoted values; M-specific escaping is not applied. Data source property values must fit on one line; values containing line breaks raise an error.
 
 **Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
 
@@ -154,6 +141,29 @@ key_value_replace:
           PROD: "$workspace.$id" # PROD workspace ID
       item_type: "DataPipeline"
 ```
+
+#### TMDL paths
+
+TMDL paths apply only to `.tmdl` files. TMDL paths do not support Semantic Model definitions in `model.bim` (TMSL) format; use JSONPath for those files.
+
+`find_key` input options:
+
+- `expression.<Name>` 
+    - Targets a top-level Power Query parameter
+    - Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified
+    - The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body
+    - Comments inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
+- `dataSource.<Name>.<property>[.<property>...]` 
+    - Targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`
+    
+> **Notes:**
+>
+> - **Structured data sources:** In TOM exports, paths can target TMDL properties such as `connectionDetails.protocol` and `connectionDetails.address.server`. Targeting an embedded JSON member raises an unsupported-path error.
+> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively.
+> - **Replacement values:** Use normal YAML syntax in `parameter.yml`; do not add M-specific escaping.
+>     - **M expressions:** Text is quoted and escaped as needed. If the original is unquoted, numbers, booleans, `null`, and single supported M literals (such as `#date(2025, 1, 1)`) stay unquoted.
+>     - **Data-source properties:** Text keeps its casing and literal `#(` sequences. Values keep their existing quoting style unless leading or trailing whitespace requires quotes. Line breaks are not allowed.
+
 
 ### `spark_pool`
 
