@@ -267,41 +267,14 @@ def _indent_width(line: str) -> int:
     return len(line) - len(line.lstrip(" \t"))
 
 
-def _ends_in_block_comment(line: str, in_comment: bool) -> bool:
-    """Returns whether an M/DAX block comment is still open after scanning one body line."""
-    index = 0
-    in_string = False
-    while index < len(line):
-        if in_comment:
-            end = line.find("*/", index)
-            if end < 0:
-                return True
-            in_comment, index = False, end + 2
-        elif in_string:
-            end = line.find('"', index)
-            if end < 0:
-                break
-            in_string, index = False, end + 1
-        elif line.startswith("//", index):
-            break
-        elif line.startswith("/*", index):
-            in_comment, index = True, index + 2
-        else:
-            in_string = line[index] == '"'
-            index += 1
-    return False
-
-
-def _multiline_body_end(bodies: list[str], decl_index: int, track_comments: bool = True) -> int:
+def _multiline_body_end(bodies: list[str], decl_index: int) -> int:
     """Returns the end of the indented expression body after an assignment with an empty right-hand side."""
     decl_indent = _indent_width(bodies[decl_index])
     body_indent = None
-    in_comment = False
     index = decl_index + 1
     while index < len(bodies):
         line = bodies[index]
-        # Lines inside an open block comment belong to the body regardless of indentation
-        if line.strip() and not in_comment:
+        if line.strip():
             indent = _indent_width(line)
             if body_indent is None:
                 if indent <= decl_indent:
@@ -309,12 +282,7 @@ def _multiline_body_end(bodies: list[str], decl_index: int, track_comments: bool
                 body_indent = indent
             elif indent < body_indent:
                 break
-        if track_comments:
-            in_comment = _ends_in_block_comment(line, in_comment)
         index += 1
-    if in_comment:
-        # An unterminated comment is not trusted to span the rest of the file
-        return _multiline_body_end(bodies, decl_index, track_comments=False)
     return index
 
 
