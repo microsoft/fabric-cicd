@@ -360,6 +360,25 @@ class TestReplaceKeyValueTmdl:
         assert count == 1
         assert result == content.replace('"dev"', '"prod"')
 
+    def test_fence_like_line_in_multiline_block_comment_does_not_open_fence(self, tmdl_workspace):
+        content = (
+            "expression Helper =\n"
+            "\t\tlet\n"
+            "\t\t\tSource = /* example:\n"
+            " expression Fake = ```\n"
+            " */ 1\n"
+            "\t\tin\n"
+            "\t\t\tSource\n"
+            "\tlineageTag: 4d\n"
+            "\n"
+            'expression Server = "dev" meta [IsParameterQuery=true]\n'
+        )
+
+        result, count = self._replace(tmdl_workspace, "expression.Server", "prod", content)
+
+        assert count == 1
+        assert result == content.replace('"dev"', '"prod"')
+
     @pytest.mark.parametrize(
         ("first", "second"),
         [
