@@ -855,8 +855,8 @@ class FabricWorkspace:
                 item, definition_files, func_process_file, standard=True, shortcut=shortcut
             )
         except (ParameterFileError, ParsingError, ValueError):
-            if item_type == ItemType.LAKEHOUSE.value:
-                # The standard post-publish hook still runs after an item failure.
+            if item_type in (ItemType.LAKEHOUSE.value, ItemType.SEMANTIC_MODEL.value):
+                # Post-publish hooks still run after an item failure.
                 item.skip_publish = True
             raise
 

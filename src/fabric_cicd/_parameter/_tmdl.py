@@ -107,7 +107,7 @@ def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strin
     """
     Formats a replacement value for TMDL based on its type and the current literal.
 
-    - A quoted current value always gets a quoted new value with ``"`` escaped as ``""``.
+    - Quoted M text escapes ``#(``, quotes, carriage returns, line feeds, and tabs.
     - Booleans (lowercased), numbers, ``null`` and ``#...`` literals are written raw.
     - Other strings are quoted when ``quote_bare_strings`` is True (M expressions), otherwise written raw.
     """
@@ -123,17 +123,29 @@ def _format_tmdl_value(new_value: object, current_literal: str, quote_bare_strin
         text = str(new_value)
 
     if current_literal.startswith('"'):
-        return '"' + text.replace('"', '""') + '"'
+        return _quote_m_text(text)
 
     if new_value is None or isinstance(new_value, (bool, int, float)):
         return text
 
     if text.lower() in ("true", "false", "null"):
         return text.lower()
-    if text.startswith("#") or _TMDL_NUMBER_REGEX.fullmatch(text) or not quote_bare_strings:
+    if (
+        (text.startswith("#") and not text.startswith("#("))
+        or _TMDL_NUMBER_REGEX.fullmatch(text)
+        or not quote_bare_strings
+    ):
         return text
 
-    return '"' + text.replace('"', '""') + '"'
+    return _quote_m_text(text)
+
+
+def _quote_m_text(text: str) -> str:
+    """Escape M text-literal metacharacters and line controls before adding delimiters."""
+    text = text.replace("#(", "#(#)(")
+    text = text.replace('"', '""')
+    text = text.replace("\r", "#(cr)").replace("\n", "#(lf)").replace("\t", "#(tab)")
+    return f'"{text}"'
 
 
 def _split_tmdl_lines(content: str) -> tuple[list[str], list[str]]:

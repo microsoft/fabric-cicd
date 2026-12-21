@@ -116,7 +116,7 @@ TMDL paths apply only to `.tmdl` files; JSONPath applies to JSON and YAML files.
 
 Names containing spaces, dots, or other special characters must be single-quoted (for example, `expression.'Server Name'`). Use `''` to represent a literal single quote in a name. Name matching is case-insensitive, as in Power BI.
 
-**Value formatting:** If the current value is quoted text, the replacement is written as quoted text, with `"` escaped as `""`. Numbers, booleans (written as `true` or `false`), `null`, and `#...` literals such as `#date(2025, 1, 1)` are written as-is. Other text replacing an unquoted value is quoted. Data source properties retain their current quoting style.
+**Value formatting:** If the current value is quoted text, the replacement is written as quoted text. In M text, literal `#(` is escaped as `#(#)(`, quotes as `""`, and carriage return, line feed, and tab as `#(cr)`, `#(lf)`, and `#(tab)`. Numbers, booleans (written as `true` or `false`), `null`, and `#...` literals such as `#date(2025, 1, 1)` are written as-is. Other text replacing an unquoted value is quoted. Data source properties retain their current quoting style.
 
 **Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
 

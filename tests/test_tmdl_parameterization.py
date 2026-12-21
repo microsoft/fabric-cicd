@@ -13,7 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fixtures.credentials import DummyTokenCredential
 
-from fabric_cicd._common._exceptions import ParameterFileError
+from fabric_cicd._common._exceptions import ParameterFileError, PublishError
 from fabric_cicd._items._semanticmodel import SemanticModelPublisher
 from fabric_cicd._parameter._tmdl import parse_tmdl_find_key, replace_key_value_tmdl
 from fabric_cicd._parameter._utils import replace_item_key_values
@@ -244,6 +244,36 @@ class TestReplaceKeyValueTmdl:
         assert len(changed) == 1
         assert old in changed[0][0]
         assert new in changed[0][1]
+
+    @pytest.mark.parametrize(
+        ("current_literal", "value"),
+        [
+            ('"dev.sql"', 'prod#(lf)db"quoted"\r\n\tend'),
+            ("100", 'prod#(lf)db"quoted"\r\n\tend'),
+            ('"dev.sql"', "#(lf)db"),
+            ("100", "#(lf)db"),
+        ],
+    )
+    def test_expression_text_escapes_m_sequences_and_line_controls(self, tmdl_workspace, current_literal, value):
+        content = f"expression Server = {current_literal} meta [IsParameterQuery=true]\n"
+
+        result, count = self._replace(tmdl_workspace, "expression.Server", value, content)
+
+        assert count == 1
+        assert result == (
+            'expression Server = "prod#(#)(lf)db""quoted""#(cr)#(lf)#(tab)end" meta [IsParameterQuery=true]\n'
+            if value.startswith("prod")
+            else 'expression Server = "#(#)(lf)db" meta [IsParameterQuery=true]\n'
+        )
+
+    def test_datasource_value_formatting_does_not_apply_m_escaping(self, tmdl_workspace):
+        content = "dataSource Src\n\tconnectionString: dev\n"
+        value = 'prod#(lf)db"quoted"\r\n\tend'
+
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
+
+        assert count == 1
+        assert result == f"dataSource Src\n\tconnectionString: {value}\n"
 
     def test_non_parameter_expression_untouched(self, tmdl_workspace):
         result, count = self._replace(tmdl_workspace, "expression.Helper", "prod.sql", TMDL_EXPRESSIONS)
@@ -584,3 +614,60 @@ key_value_replace:
     with pytest.raises(ParameterFileError, match="found no match"):
         workspace._publish_item(item_name="Sales", item_type="SemanticModel")
     mock_endpoint.invoke.assert_not_called()
+
+
+def test_strict_failure_skips_binding_for_deployed_model_but_binds_successful_model(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint
+):
+    parameter_content = """
+key_value_replace:
+    - find_key: expression.Missing
+      replace_value:
+        PROD: prod.sql
+      item_name: Rejected
+      match_policy: strict
+"""
+    _create_semantic_model(temp_workspace_dir, "Rejected", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
+    _create_semantic_model(temp_workspace_dir, "Accepted", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    rejected = workspace.repository_items["SemanticModel"]["Rejected"]
+    accepted = workspace.repository_items["SemanticModel"]["Accepted"]
+    rejected.guid = "rejected-model-guid"
+    accepted.guid = "accepted-model-guid"
+    workspace.environment_parameter["semantic_model_binding"] = {
+        "default": {"connection_id": {"PROD": "target-connection-id"}}
+    }
+
+    def invoke(method, url, **_kwargs):
+        if method == "GET" and url.endswith("/v1/connections"):
+            return {
+                "body": {
+                    "value": [
+                        {
+                            "id": "target-connection-id",
+                            "connectivityType": "ShareableCloud",
+                            "connectionDetails": {"type": "SQL", "path": "target"},
+                        }
+                    ]
+                }
+            }
+        if method == "GET" and url.endswith("/accepted-model-guid/connections"):
+            return {"body": {"value": [{"id": "existing-connection", "connectionDetails": {}}]}}
+        if method == "POST":
+            return {"status_code": 200, "body": {}}
+        return {"body": {"value": []}}
+
+    mock_endpoint.invoke.side_effect = invoke
+
+    with pytest.raises(PublishError, match="Failed to publish 1 item"):
+        SemanticModelPublisher(workspace).publish_all()
+
+    assert rejected.skip_publish is True
+    assert accepted.skip_publish is False
+    writes = [call.kwargs["url"] for call in mock_endpoint.invoke.call_args_list if call.kwargs["method"] == "POST"]
+    assert any("accepted-model-guid/updateDefinition" in url for url in writes)
+    assert not any("rejected-model-guid/updateDefinition" in url for url in writes)
+    assert any("accepted-model-guid/bindConnection" in url for url in writes)
+    assert not any("rejected-model-guid/bindConnection" in url for url in writes)
