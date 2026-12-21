@@ -49,6 +49,7 @@ class Deployment:
         for name in (
             "_publish_item",
             "_publish_items",
+            "_prepare_publish_files",
             "_prepare_bulk_item_parts",
             "_apply_publish_filters",
             "_apply_folder_path_filters",
@@ -87,6 +88,11 @@ class Deployment:
             self.definitions[item.guid] = definition
             self.workspace._replace_logical_ids.side_effect = lambda contents: contents
             self.workspace._replace_parameters.side_effect = lambda file, _item: file.contents
+            self.workspace._replace_find_values.side_effect = (
+                lambda contents, _file, item: self.workspace._replace_parameters(
+                    SimpleNamespace(contents=contents), item
+                )
+            )
             self.workspace._replace_workspace_ids.side_effect = lambda contents, _item: contents
         return item
 
