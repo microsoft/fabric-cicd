@@ -24,6 +24,11 @@ def is_env_flag_enabled(env_var: str) -> bool:
 # Matches: any subdomain of [<word>]api.fabric.microsoft.com or [<word>]api.powerbi.com
 _VALID_HOSTNAME_REGEX = re.compile(r"^([\w-]+\.)*[\w-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE)
 
+# General Fabric API root URL, not bound to a workspace
+GENERAL_FABRIC_API_ROOT_URL = "https://api.fabric.microsoft.com"
+
+# Hostname of a workspace-specific API endpoint, as built by _get_fabric_fqdn_url
+_WORKSPACE_HOSTNAME_REGEX = re.compile(r"^[0-9a-f]{32}\.z[0-9a-f]{2}\.w\.api\.fabric\.microsoft\.com\Z", re.IGNORECASE)
 
 # Regular expression for valid GUIDs with dashes
 VALID_GUID_REGEX = r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
@@ -128,6 +133,16 @@ def _get_fabric_fqdn_url(workspace_id: str) -> str:
     no_dashes = workspace_id.replace("-", "")
     first_two = no_dashes[:2]
     return f"https://{no_dashes}.z{first_two}.w.api.fabric.microsoft.com"
+
+
+def is_workspace_api_url(url: str) -> bool:
+    """
+    Check if an API root URL is workspace-specific, meaning it only serves a single workspace.
+
+    Args:
+        url: The API root URL to check.
+    """
+    return bool(_WORKSPACE_HOSTNAME_REGEX.match(urlsplit(url).hostname or ""))
 
 
 def validate_extra_headers(headers: object, label: str) -> dict[str, str]:
