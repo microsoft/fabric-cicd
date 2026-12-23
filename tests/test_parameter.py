@@ -3745,3 +3745,18 @@ def test_validate_key_value_strict_without_filters_warns(empty_parameter, caplog
     assert ok is True
     expected_warning = constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict["find_key"])
     assert expected_warning in caplog.text
+
+
+def test_validate_key_value_strict_with_filter_does_not_warn(empty_parameter, caplog):
+    """Do not warn when strict matching has an item or file filter."""
+    param_dict = {
+        "find_key": "expression.Server",
+        "replace_value": {"DEV": "x"},
+        "item_name": "Sales Model",
+        "match_policy": "strict",
+    }
+    with caplog.at_level(logging.WARNING):
+        ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)
+    assert ok is True
+    expected_warning = constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict["find_key"])
+    assert expected_warning not in caplog.text
