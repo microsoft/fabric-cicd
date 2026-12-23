@@ -155,6 +155,8 @@ TMDL paths apply only to `.tmdl` files. TMDL paths do not support Semantic Model
     - Comments inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
 - `dataSource.<Name>.<property>[.<property>...]` 
     - Targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`
+
+For complete parameter and data-source configuration examples, see [Semantic Models](#semantic-models).
     
 > **Notes:**
 >
@@ -1394,9 +1396,9 @@ find_replace:
 
 #### `key_value_replace` Parameterization Case
 
-**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `DatabaseName`) in `definition/expressions.tmdl`. Their values need to vary by target environment.
+**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `DatabaseName`) in `definition/expressions.tmdl`, plus server and database properties in `definition/dataSources.tmdl`. Their values need to vary by target environment.
 
-**Solution:** Use `key_value_replace` with a TMDL path `find_key` to replace each parameter value by name. Only the parameter literal changes; metadata, lineage tags, annotations, and other lines remain untouched. See [TMDL paths](#tmdl-paths) for supported paths and value formatting.
+**Solution:** Use `key_value_replace` with TMDL path `find_key` values to replace each parameter and data-source property by name. Only the parameter literals and scalar data-source properties change; metadata, lineage tags, annotations, and other lines remain untouched. See [TMDL paths](#tmdl-paths) for supported paths and value formatting.
 
 <span class="md-h4-nonanchor">parameter.yml file</span>
 
@@ -1416,22 +1418,34 @@ key_value_replace:
       item_type: "SemanticModel"
       item_name: "Sales Model"
       match_policy: "strict"
+    - find_key: "dataSource.Sales.connectionDetails.address.server"
+      replace_value:
+          PPE: "ppe-server.database.windows.net"
+          PROD: "prod-server.database.windows.net"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+    - find_key: "dataSource.Sales.connectionDetails.address.database"
+      replace_value:
+          PPE: "SalesPPE"
+          PROD: "SalesPROD"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
 ```
 
-<span class="md-h4-nonanchor">expressions.tmdl (before)</span>
+<span class="md-h4-nonanchor">expressions.tmdl</span>
 
 ```
+# Before
 expression ServerName = "dev-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
 
 expression 'Database Name' =
 		"SalesDEV" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
-```
 
-<span class="md-h4-nonanchor">expressions.tmdl (after deploying to PROD)</span>
-
-```
+# After
 expression ServerName = "prod-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
 
@@ -1440,7 +1454,27 @@ expression 'Database Name' =
 	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
 ```
 
-With `match_policy: "strict"`, the deployment fails before the Semantic Model is published if the parameter is missing or defined more than once in the item. See [`match_policy`](#match_policy).
+<span class="md-h4-nonanchor">TMDL data source (before and after deploying to PROD)</span>
+
+```tmdl
+# Before
+dataSource Sales
+	connectionDetails
+		protocol: tds
+		address
+			server: dev-server.database.windows.net
+			database: SalesDEV
+
+# After deploying to PROD
+dataSource Sales
+	connectionDetails
+		protocol: tds
+		address
+			server: prod-server.database.windows.net
+			database: SalesPROD
+```
+
+With `match_policy: "strict"`, the deployment fails before the Semantic Model is published if a parameter or data-source property is missing or defined more than once in the item. See [`match_policy`](#match_policy).
 
 ### Reports
 
