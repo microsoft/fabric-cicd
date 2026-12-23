@@ -249,11 +249,11 @@
 ## Semantic Model
 
 - **Parameterization:**
-    - Semantic Models connected to sources outside of the same workspace always point to the original item unless parameterized in `parameter.yml`.
-    - Semantic Models connected to sources within the same workspace must be parameterized when the deployed model needs to re-point to the target workspace's corresponding source. Use `find_replace` or [`key_value_replace`](../how_to/parameterization.md#key_value_replace) (with special support for TMDL paths; `model.bim` (TMSL) models use JSONPath) as needed.
+    - Semantic Models connected to sources outside the same workspace always point to the original source unless parameterized in `parameter.yml`.
+    - Semantic Models connected to sources within the same workspace may or may not be re-pointed; test this before taking a dependency. Use `find_replace` or [`key_value_replace`](../how_to/parameterization.md#key_value_replace) (TMDL models support TMDL paths; `model.bim` TMSL models use JSONPath) as needed.
 - **Automatic Connection Binding:**
     - Use the `semantic_model_binding` parameter in `parameter.yml` to automatically bind Semantic Model connections after deployment, removing the need for manual connection configuration on initial deployment.
-    - Each environment can bind one connection ID or a list of connection IDs. A list binds every configured connection to the model.
+    - **Note:** Only a single connection binding per Semantic Model is currently supported. If your Semantic Model uses multiple connections, additional connections must be configured manually after deployment.
     - See [Parameterization -> semantic_model_binding](../how_to/parameterization.md#semantic_model_binding) for configuration details.
 - **Initial deployment** requires manual configuration of the connection after deployment **unless** `semantic_model_binding` is configured in the `parameter.yml` file.
 
