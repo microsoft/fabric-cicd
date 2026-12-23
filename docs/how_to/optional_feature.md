@@ -353,4 +353,4 @@ To compare against a branch or a specific commit instead of the previous commit,
 changed = get_changed_items(workspace.repository_directory, git_compare_ref="main")
 ```
 
-**Note:** `get_changed_items()` returns only items that were **modified or added** (i.e., candidates for publishing). It does not return deleted items. Passing `items_to_include` to `publish_all_items()` requires enabling the `enable_experimental_features` and `enable_items_to_include` feature flags.
+**Note:** `get_changed_items()` returns only items that were **modified or added** (i.e., candidates for publishing), including items that only had files removed. It does not return deleted items. Passing `items_to_include` to `publish_all_items()` requires enabling the `enable_experimental_features` and `enable_items_to_include` feature flags.
