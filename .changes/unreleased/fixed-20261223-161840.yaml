@@ -1,0 +1,8 @@
+kind: fixed
+body: Return items that only had files deleted or moved out of them in `get_changed_items`
+time: 2026-12-23T16:18:40+01:00
+custom:
+    Author: Zakariakhchiche
+    AuthorLink: https://github.com/Zakariakhchiche
+    Issue: "1247"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1247
