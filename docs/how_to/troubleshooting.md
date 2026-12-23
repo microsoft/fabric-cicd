@@ -229,6 +229,13 @@ configure_fabric_fqdn(workspace_id)
 workspace = FabricWorkspace(workspace_id=workspace_id, ...)
 ```
 
+If the target workspace is specified by name, or `parameter.yml` contains `$workspace.<name>` variables that reference other workspaces, the machine running the deployment must also be able to reach:
+
+- The general Fabric API (`https://api.fabric.microsoft.com` by default), to look up the workspaces by name
+- The workspace-specific API endpoint of each workspace whose items are referenced
+
+See [Dynamic Replacement](parameterization.md#dynamic-replacement) for the supported variables.
+
 #### API Rate Limiting
 
 **Symptom**: Deployments fail with "429 Too Many Requests" errors

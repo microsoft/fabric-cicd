@@ -222,6 +222,11 @@ def publish_all_items(
     fabric_workspace_obj.deployment_plan = None
     fabric_workspace_obj.bulk_publish_enabled = False
 
+    # Clear cached lookups so changes made to workspaces and items since a previous call are picked up
+    fabric_workspace_obj._workspaces_cache = None
+    fabric_workspace_obj._dynamic_var_cache = {}
+    fabric_workspace_obj._item_attribute_cache = {}
+
     # Get the relevant feature flags for the current publish operation
     responses_enabled = FeatureFlag.ENABLE_RESPONSE_COLLECTION.value in constants.FEATURE_FLAG
     bulk_publish_requested = FeatureFlag.ENABLE_BULK_PUBLISH.value in constants.FEATURE_FLAG
