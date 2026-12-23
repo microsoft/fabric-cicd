@@ -161,7 +161,7 @@ For complete parameter and data-source configuration examples, see [Semantic Mod
 > **Notes:**
 >
 > - **Structured data sources:** In TOM exports, paths can target TMDL properties such as `connectionDetails.protocol` and `connectionDetails.address.server`. Targeting an embedded JSON member raises an unsupported-path error.
-> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively.
+> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively; the `expression.` and `dataSource.` prefixes are case-sensitive.
 > - **Replacement values:** Use normal YAML syntax in `parameter.yml`; do not add M-specific escaping.
 >     - **M expressions:** Text is quoted and escaped as needed. If the original is unquoted, numbers, booleans, `null`, and single supported M literals (such as `#date(2025, 1, 1)`) stay unquoted.
 >     - **Data-source properties:** Text keeps its casing and literal `#(` sequences. Values keep their existing quoting style unless leading or trailing whitespace requires quotes. Line breaks are not allowed.
