@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -205,6 +206,12 @@ def _format_m_value(new_value: object, current_literal: str) -> str:
 
     if current_literal.startswith('"'):
         return _quote_m_text(text)
+
+    if isinstance(new_value, float):
+        if math.isinf(new_value):
+            return "-#infinity" if new_value < 0 else "#infinity"
+        if math.isnan(new_value):
+            return "#nan"
 
     if new_value is None or isinstance(new_value, (bool, int, float)):
         return text

@@ -239,6 +239,9 @@ class TestReplaceKeyValueTmdl:
             ("expression.RowLimit", "#date(2025, 1, 1) junk", "\t\t100 meta", '\t\t"#date(2025, 1, 1) junk" meta'),
             ("expression.RowLimit", "#duration(1, 0, 0, 0)", "\t\t100 meta", "\t\t#duration(1, 0, 0, 0) meta"),
             ("expression.RowLimit", "#infinity", "\t\t100 meta", "\t\t#infinity meta"),
+            ("expression.RowLimit", float("inf"), "\t\t100 meta", "\t\t#infinity meta"),
+            ("expression.RowLimit", float("-inf"), "\t\t100 meta", "\t\t-#infinity meta"),
+            ("expression.RowLimit", float("nan"), "\t\t100 meta", "\t\t#nan meta"),
         ],
     )
     def test_value_formatting_by_type(self, tmdl_workspace, find_key, value, old, new):
