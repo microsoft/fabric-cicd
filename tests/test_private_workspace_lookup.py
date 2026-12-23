@@ -3,6 +3,8 @@
 
 """Tests for looking up other workspaces and their items when deploying through a workspace-specific API root."""
 
+import base64
+import json
 import logging
 import threading
 import time
@@ -12,9 +14,10 @@ from unittest.mock import Mock, patch
 import pytest
 from fixtures.credentials import DummyTokenCredential
 
-from fabric_cicd import configure_fabric_fqdn, constants
-from fabric_cicd._common._exceptions import InputError, InvokeError, ParsingError
+from fabric_cicd import configure_fabric_fqdn, constants, publish_all_items
+from fabric_cicd._common._exceptions import InputError, InvokeError, ParsingError, PublishError
 from fabric_cicd._parameter._utils import extract_replace_value
+from fabric_cicd.constants import FeatureFlag
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
 TARGET_ID = "a1b2c3d4-1111-2222-3333-444455556666"
@@ -366,6 +369,113 @@ class TestWorkspaceSpecificRoot:
             assert extract_replace_value(workspace, ITEM_SQL_VARIABLE) == SQL_ENDPOINT
 
         assert fake.urls == [LIST_URL, second_page_url, items_url(OTHER_ROOT), warehouse_url(OTHER_ROOT)]
+
+
+class PublishEndpoint(FakeEndpoint):
+    """Answers the requests of a publish and records the content of the published notebooks."""
+
+    def __init__(self, workspaces):
+        super().__init__({})
+        self.workspaces = workspaces
+        self.published = []
+
+    def invoke(self, method, url, body=None, **_kwargs):
+        self.urls.append(url)
+        if method == "POST":
+            parts = body["definition"]["parts"] if "definition" in body else body["definitionParts"]
+            self.published.extend(
+                base64.b64decode(part["payload"]).decode() for part in parts if "notebook-content" in part["path"]
+            )
+            return {"header": {}, "body": {"id": WAREHOUSE_ID}, "status_code": 200}
+        if url in self.responses:
+            return {"header": {}, "body": self.responses[url], "status_code": 200}
+        value = self.workspaces if url in (LIST_URL, f"{PUBLIC_ROOT}/v1/workspaces") else []
+        return {"header": {}, "body": {"value": value, "capacityId": "capacity"}, "status_code": 200}
+
+
+@pytest.mark.usefixtures("private_root")
+@pytest.mark.parametrize("bulk", [False, True], ids=["standard", "bulk"])
+class TestRepeatedPublish:
+    """Tests for calling publish_all_items more than once with the same FabricWorkspace."""
+
+    @pytest.fixture
+    def publish_workspace(self, tmp_path, monkeypatch, bulk):
+        """Return a factory that creates a workspace with one notebook that references another workspace."""
+        flags = {FeatureFlag.ENABLE_EXPERIMENTAL_FEATURES.value, FeatureFlag.ENABLE_BULK_PUBLISH.value}
+        monkeypatch.setattr(constants, "FEATURE_FLAG", flags if bulk else set())
+
+        notebook = tmp_path / "Report.Notebook"
+        notebook.mkdir()
+        platform = {
+            "metadata": {"type": "Notebook", "displayName": "Report"},
+            "config": {"version": "2.0", "logicalId": "d4e5f6a7-1234-4321-bbbb-0123456789ab"},
+        }
+        (notebook / ".platform").write_text(json.dumps(platform), encoding="utf-8")
+        (notebook / "notebook-content.py").write_text("PLACEHOLDER", encoding="utf-8")
+
+        def _create(workspaces, variable=ID_VARIABLE):
+            (tmp_path / "parameter.yml").write_text(
+                f'find_replace:\n  - find_value: "PLACEHOLDER"\n    replace_value:\n      DEV: "{variable}"\n',
+                encoding="utf-8",
+            )
+            endpoint = PublishEndpoint(workspaces)
+            with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=endpoint):
+                workspace = FabricWorkspace(
+                    workspace_id=TARGET_ID,
+                    environment="DEV",
+                    repository_directory=str(tmp_path),
+                    item_type_in_scope=["Notebook"],
+                    token_credential=DummyTokenCredential(),
+                )
+            return workspace, endpoint
+
+        return _create
+
+    def test_workspace_created_after_failed_publish_is_found(self, publish_workspace):
+        workspace, endpoint = publish_workspace([TARGET_ENTRY])
+        with pytest.raises((InputError, PublishError)):
+            publish_all_items(workspace)
+        assert endpoint.published == []
+
+        endpoint.workspaces = [TARGET_ENTRY, OTHER_ENTRY]
+        publish_all_items(workspace)
+
+        assert endpoint.published == [OTHER_ID]
+
+    def test_name_moved_to_another_workspace_resolves_to_new_id(self, publish_workspace):
+        new_id = "e5f6a7b8-1234-4321-cccc-0123456789ab"
+        workspace, endpoint = publish_workspace([TARGET_ENTRY, OTHER_ENTRY])
+        publish_all_items(workspace)
+
+        endpoint.workspaces = [TARGET_ENTRY, {**OTHER_ENTRY, "id": new_id}]
+        publish_all_items(workspace)
+
+        assert endpoint.published == [OTHER_ID, new_id]
+        assert endpoint.urls.count(LIST_URL) == 2
+
+    def test_changed_sql_endpoint_of_same_item_is_refreshed(self, publish_workspace):
+        new_sql_endpoint = "new.datawarehouse.fabric.microsoft.com"
+        workspace, endpoint = publish_workspace([TARGET_ENTRY, OTHER_ENTRY], ITEM_SQL_VARIABLE)
+        endpoint.responses = item_responses(OTHER_ROOT)
+        publish_all_items(workspace)
+
+        endpoint.responses[warehouse_url(OTHER_ROOT)] = {"properties": {"connectionString": new_sql_endpoint}}
+        publish_all_items(workspace)
+
+        assert endpoint.published == [SQL_ENDPOINT, new_sql_endpoint]
+
+    def test_changed_sql_endpoint_is_refreshed_on_public_root(self, publish_workspace, monkeypatch):
+        monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", PUBLIC_ROOT)
+        new_sql_endpoint = "new.datawarehouse.fabric.microsoft.com"
+        workspace, endpoint = publish_workspace([TARGET_ENTRY, OTHER_ENTRY], ITEM_SQL_VARIABLE)
+        endpoint.responses = item_responses(PUBLIC_ROOT)
+        publish_all_items(workspace)
+
+        endpoint.responses[warehouse_url(PUBLIC_ROOT)] = {"properties": {"connectionString": new_sql_endpoint}}
+        publish_all_items(workspace)
+
+        assert endpoint.published == [SQL_ENDPOINT, new_sql_endpoint]
+        assert LIST_URL not in endpoint.urls
 
 
 class TestApiRootSnapshot:
