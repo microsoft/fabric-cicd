@@ -1396,7 +1396,7 @@ find_replace:
 
 #### `key_value_replace` Parameterization Case
 
-**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `DatabaseName`) in `definition/expressions.tmdl`, plus server and database properties in `definition/dataSources.tmdl`. Their values need to vary by target environment.
+**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `'Database Name'`) in `definition/expressions.tmdl`, plus server and database properties in `definition/dataSources.tmdl`. Their values need to vary by target environment.
 
 **Solution:** Use `key_value_replace` with TMDL path `find_key` values to replace each parameter and data-source property by name. Only the parameter literals and scalar data-source properties change; metadata, lineage tags, annotations, and other lines remain untouched. See [TMDL paths](#tmdl-paths) for supported paths and value formatting.
 
@@ -1434,18 +1434,20 @@ key_value_replace:
       match_policy: "strict"
 ```
 
-<span class="md-h4-nonanchor">expressions.tmdl</span>
+<span class="md-h4-nonanchor">expressions.tmdl (before)</span>
 
-```
-# Before
+```tmdl
 expression ServerName = "dev-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
 
 expression 'Database Name' =
 		"SalesDEV" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
+```
 
-# After
+<span class="md-h4-nonanchor">expressions.tmdl (after deploying to PROD)</span>
+
+```tmdl
 expression ServerName = "prod-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
 	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
 
@@ -1454,18 +1456,20 @@ expression 'Database Name' =
 	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
 ```
 
-<span class="md-h4-nonanchor">TMDL data source (before and after deploying to PROD)</span>
+<span class="md-h4-nonanchor">dataSources.tmdl (before)</span>
 
 ```tmdl
-# Before
 dataSource Sales
 	connectionDetails
 		protocol: tds
 		address
 			server: dev-server.database.windows.net
 			database: SalesDEV
+```
 
-# After deploying to PROD
+<span class="md-h4-nonanchor">dataSources.tmdl (after deploying to PROD)</span>
+
+```tmdl
 dataSource Sales
 	connectionDetails
 		protocol: tds
