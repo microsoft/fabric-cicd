@@ -146,6 +146,63 @@ constants:
 - There are reserved headers managed by fabric-cicd which cannot be set and will raise an error.
 - Header values are redacted from HTTP trace output, and only header names are logged when set through a configuration file.
 
+## Sovereign Clouds
+
+By default, fabric-cicd deploys to the Microsoft Fabric public cloud. To deploy to a sovereign cloud, select the cloud before creating a `FabricWorkspace`. The cloud sets the Fabric API endpoint, the allowed API hostnames, and the token audience fabric-cicd requests.
+
+| Cloud     | Value     | Fabric API endpoint                   | Token scope                                                    |
+| --------- | --------- | ------------------------------------- | -------------------------------------------------------------- |
+| Public    | `public`  | `https://api.fabric.microsoft.com`    | `https://api.fabric.microsoft.com/.default`                    |
+| GCC High  | `gcchigh` | `https://highapi.fabric.microsoft.us` | `https://high.analysis.usgovcloudapi.net/powerbi/api/.default` |
+| Bleu      | `bleu`    | `https://api.fabric.sovcloud-api.fr`  | `https://analysis.sovcloud-api.fr/powerbi/api/.default`        |
+
+The token credential must sign in to the same cloud. For example, set the `authority` of an `azure.identity` credential to `AzureAuthorityHosts.AZURE_GOVERNMENT` for GCC High. For the regions and features available in GCC High, see [Microsoft Fabric for US Government Community Cloud High](https://learn.microsoft.com/fabric/enterprise/us-government-community-cloud-high).
+
+=== "Programmatic"
+
+    ```python
+    from azure.identity import AzureAuthorityHosts, ClientSecretCredential
+    from fabric_cicd import FabricWorkspace, configure_fabric_cloud, publish_all_items
+
+    configure_fabric_cloud("gcchigh")
+
+    token_credential = ClientSecretCredential(
+        tenant_id="your-tenant-id",
+        client_id="your-client-id",
+        client_secret="your-client-secret",
+        authority=AzureAuthorityHosts.AZURE_GOVERNMENT,
+    )
+
+    workspace = FabricWorkspace(
+        workspace_id="your-workspace-id",
+        repository_directory="/path/to/repo",
+        token_credential=token_credential,
+    )
+    publish_all_items(workspace)
+    ```
+
+=== "Environment variable"
+
+    ```bash
+    export FABRIC_CICD_CLOUD=gcchigh
+    ```
+
+=== "Config-based"
+
+    ```yaml
+    constants:
+        FABRIC_CLOUD:
+            dev: public
+            prod: gcchigh
+    ```
+
+**Notes:**
+
+- `configure_fabric_cloud` and the `FABRIC_CLOUD` config constant reset `FABRIC_API_ROOT_URL` and `DEFAULT_API_ROOT_URL` to the cloud's endpoint. Set either URL after selecting the cloud, or in the same `constants` section, to override it.
+- In a sovereign cloud, API URLs must belong to that cloud. A URL from another cloud raises an error before any token is requested.
+- `configure_fabric_fqdn` is supported in the public cloud only and raises an error in a sovereign cloud.
+- The cloud setting applies to the whole Python process. Select the cloud before creating any `FabricWorkspace`, and don't change it while those workspaces are in use; otherwise API endpoints and token audiences can mismatch and deployments fail. To deploy to more than one cloud, use a separate Python process per cloud.
+
 ## Bulk Publish
 
 !!! warning "Experimental"

@@ -10,6 +10,7 @@ from typing import Optional, Union
 
 from fabric_cicd import constants
 from fabric_cicd._common._config_validator import ConfigValidator
+from fabric_cicd._common._validate_env_vars import get_cloud_settings, validate_cloud
 
 logger = logging.getLogger(__name__)
 
@@ -184,10 +185,27 @@ def config_overrides_scope(config: dict, environment: str) -> Generator[None, No
         # Apply constants overrides
         if "constants" in config:
             constants_section = config["constants"]
+
+            # Selecting a cloud resets the API URLs to that cloud's defaults; explicit URL overrides below still win
+            cloud = get_config_value(constants_section, "FABRIC_CLOUD", environment)
+            if cloud is not None:
+                cloud = validate_cloud(cloud, "constants.FABRIC_CLOUD")
+                settings = get_cloud_settings(cloud)
+                for key, value in (
+                    ("FABRIC_CLOUD", cloud),
+                    ("FABRIC_API_ROOT_URL", settings.fabric_api_root_url),
+                    ("DEFAULT_API_ROOT_URL", settings.default_api_root_url),
+                ):
+                    overridden_keys[key] = getattr(constants, key)
+                    setattr(constants, key, value)
+                logger.warning(f"Override constant FABRIC_CLOUD = {cloud}")
+
             for key in list(constants_section.keys()):
+                if key == "FABRIC_CLOUD":
+                    continue
                 value = get_config_value(constants_section, key, environment)
                 if value is not None and hasattr(constants, key):
-                    overridden_keys[key] = getattr(constants, key)
+                    overridden_keys.setdefault(key, getattr(constants, key))
                     setattr(constants, key, value)
                     if key == "EXTRA_HEADERS":
                         # Log header names only, values may be sensitive

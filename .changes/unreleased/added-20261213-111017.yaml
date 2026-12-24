@@ -1,0 +1,8 @@
+kind: added
+body: Add support for the GCC High and Bleu sovereign clouds through `configure_fabric_cloud`, the `FABRIC_CICD_CLOUD` environment variable, or the `FABRIC_CLOUD` config constant
+time: 2026-12-13T11:10:17+02:00
+custom:
+    Author: yaronpri
+    AuthorLink: https://github.com/yaronpri
+    Issue: "1235"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1235
