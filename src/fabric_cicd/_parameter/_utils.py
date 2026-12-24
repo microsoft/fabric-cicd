@@ -24,6 +24,7 @@ import fabric_cicd.constants as constants
 from fabric_cicd import FabricWorkspace
 from fabric_cicd._common._exceptions import InputError, ParsingError
 from fabric_cicd.constants import ItemType
+from fabric_cicd.fabric_workspace import _find_workspace_item_attribute
 
 logger = logging.getLogger(__name__)
 
@@ -523,21 +524,6 @@ def _extract_item_attribute(
             f"Processing $items variable with item_type={item_type}, item_name={item_name}, attribute={attr_name}"
         )
 
-        # Refresh the workspace items to get the latest deployed items
-        workspace_obj._refresh_deployed_items()
-
-        # Validate item type exists in the deployed workspace
-        if item_type not in workspace_obj.workspace_items and not get_dataflow_name:
-            msg = f"Item type '{item_type}' is invalid or not found in deployed items"
-            error = ParsingError(msg, logger)
-            return None
-
-        # Check if the specific item is deployed
-        if item_name not in workspace_obj.workspace_items.get(item_type, {}) and not get_dataflow_name:
-            msg = f"Item '{item_name}' not found as a deployed {item_type}"
-            error = ParsingError(msg, logger)
-            return None
-
         # Special case: set to True in the context of a Dataflow that references another Dataflow
         if get_dataflow_name:
             if (
@@ -551,15 +537,29 @@ def _extract_item_attribute(
             # Return None for non-existent item
             return None
 
-        # Get the item's attributes from workspace items
-        item_attr_values = workspace_obj.workspace_items[item_type][item_name]
+        # Reuse the last complete inventory. On a miss, including an attribute that was not yet
+        # provisioned at the previous refresh, refresh unless a concurrent refresh already found it.
+        _, workspace_items = workspace_obj._get_item_inventory()
+        attr_value = _find_workspace_item_attribute(workspace_items, item_type, item_name, attr_name)
+        if attr_value is None:
+            workspace_obj._refresh_item_inventory_for_attribute(item_type, item_name, attr_name)
+            _, workspace_items = workspace_obj._get_item_inventory()
+            if item_type not in workspace_items:
+                msg = f"Item type '{item_type}' is invalid or not found in deployed items"
+                error = ParsingError(msg, logger)
+                return None
 
-        # Get the attribute value and check if it exists
-        attr_value = item_attr_values.get(attr_name)
-        if not attr_value:
-            msg = f"Value does not exist for attribute '{attr_name}' in the {item_type} item '{item_name}'"
-            error = ParsingError(msg, logger)
-            return None
+            item_attr_values = workspace_items[item_type].get(item_name)
+            if item_attr_values is None:
+                msg = f"Item '{item_name}' not found as a deployed {item_type}"
+                error = ParsingError(msg, logger)
+                return None
+
+            attr_value = item_attr_values.get(attr_name)
+            if not attr_value:
+                msg = f"Value does not exist for attribute '{attr_name}' in the {item_type} item '{item_name}'"
+                error = ParsingError(msg, logger)
+                return None
 
         logger.debug(f"Found attribute '{attr_name}' with value '{attr_value}'")
         return attr_value

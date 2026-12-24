@@ -1,0 +1,8 @@
+kind: fixed
+body: Prevent deployed items from temporarily disappearing during parallel publishing and breaking $items parameter resolution
+time: 2026-12-24T14:52:14.2995999+02:00
+custom:
+    Author: shirasassoon
+    AuthorLink: https://github.com/shirasassoon
+    Issue: "1257"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1257
