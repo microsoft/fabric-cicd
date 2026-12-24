@@ -1,0 +1,8 @@
+kind: fixed
+body: Publish a source Dataflow before the Dataflows that read from it when `replace_value` uses the `_ALL_` environment key
+time: 2026-12-23T16:20:05+01:00
+custom:
+    Author: Zakariakhchiche
+    AuthorLink: https://github.com/Zakariakhchiche
+    Issue: "1248"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1248

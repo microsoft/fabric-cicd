@@ -16,6 +16,7 @@ from fabric_cicd._parameter._utils import (
     extract_find_value,
     extract_parameter_filters,
     extract_replace_value,
+    process_environment_key,
 )
 from fabric_cicd.constants import ItemType
 
@@ -184,7 +185,8 @@ def get_source_dataflow_name(
             continue
 
         # Extract the replace value for the current environment
-        replace_value = param.get("replace_value", {}).get(workspace_obj.environment, "")
+        replace_value_dict = process_environment_key(workspace_obj.environment, param.get("replace_value", {}))
+        replace_value = replace_value_dict.get(workspace_obj.environment, "")
 
         # Pass in get_dataflow_name=True to get the source dataflow name, if it exists
         source_dataflow_name = extract_replace_value(workspace_obj, replace_value, get_dataflow_name=True)
