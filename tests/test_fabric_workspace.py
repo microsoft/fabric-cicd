@@ -2197,7 +2197,45 @@ def test_item_inventory_pair_replacement_is_atomic(temp_workspace_dir, valid_wor
     assert workspace.get_item_inventory() == (deployed_items, workspace_items)
 
 
-def test_concurrent_refreshes_are_serialized(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
+    temp_workspace_dir,
+    valid_workspace_id,
+    mock_endpoint,
+):
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+    deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
+    workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
+    workspace.set_item_inventory(deployed_items, workspace_items)
+
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=RuntimeError("refresh failed")),
+        pytest.raises(RuntimeError, match="refresh failed"),
+    ):
+        workspace._refresh_deployed_items()
+
+    assert workspace.get_item_inventory() == (deployed_items, workspace_items)
+
+    replacement = (
+        {"Notebook": {"B": Item("Notebook", "B", "", "b-guid")}},
+        {"Notebook": {"B": {"id": "b-guid"}}},
+    )
+    with patch.object(workspace, "_build_item_inventory", return_value=replacement):
+        workspace._refresh_deployed_items()
+
+    assert workspace.get_item_inventory() == replacement
+
+
+def test_concurrent_refreshes_are_serialized(
+    temp_workspace_dir,
+    valid_workspace_id,
+    mock_endpoint,
+):
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id=valid_workspace_id,
