@@ -13,7 +13,6 @@ from fixtures.credentials import DummyTokenCredential
 from requests.exceptions import HTTPError
 
 from fabric_cicd import append_feature_flag, constants, get_supported_feature_flags
-from fabric_cicd._common._exceptions import ParameterFileError, PublishError
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._lakehouse import LakehousePublisher
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -95,8 +94,6 @@ def mock_endpoint():
             return {"body": {"id": "new-lakehouse-guid"}}
         if method == "GET" and "/lakehouses/" in url:
             return {"body": {"properties": {"sqlEndpointProperties": {"provisioningStatus": "Success"}}}}
-        if method == "GET" and url.endswith("/shortcuts"):
-            return {"body": {"value": []}, "header": {}}
         return {"body": {}}
 
     mock.invoke.side_effect = mock_invoke
@@ -169,128 +166,6 @@ def _definition_call(mock_endpoint) -> dict:
 
 def _parts(body: dict) -> dict:
     return {part["path"]: base64.b64decode(part["payload"]).decode("utf-8") for part in body["definition"]["parts"]}
-
-
-@pytest.mark.parametrize("mode", ["standard", "standard-shell", "standard-nested", "bulk"])
-def test_lakehouse_strict_shortcut_rule_validates_once_before_write(workspace, tmp_path, mock_endpoint, mode):
-    constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value)
-    if mode in ("standard", "standard-nested"):
-        constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value)
-    workspace.bulk_publish_enabled = mode == "bulk"
-    workspace.environment_parameter = {
-        "key_value_replace": [
-            {
-                "find_key": "$[*].name",
-                "replace_value": {"_ALL_": "$workspace.$id"},
-                "match_policy": "strict",
-                "item_name": LAKEHOUSE_NAME,
-            }
-        ]
-    }
-    shortcut_path = "shortcuts.metadata.json"
-    if mode == "standard-nested":
-        (tmp_path / f"{LAKEHOUSE_NAME}.Lakehouse" / "nested").mkdir(parents=True)
-        shortcut_path = f"nested/{shortcut_path}"
-    item = _add_lakehouse(
-        workspace,
-        tmp_path,
-        {"lakehouse.metadata.json": {"defaultSchema": "dbo"}, shortcut_path: SHORTCUTS},
-        guid="existing-guid",
-    )
-    publisher = LakehousePublisher(workspace)
-    with patch("fabric_cicd._parameter._utils.extract_replace_value", return_value="renamed") as resolve:
-        if mode == "bulk":
-            workspace._publish_items([(item.name, item, publisher)])
-        else:
-            _publish(workspace)
-        assert resolve.call_count == 1
-        publisher.post_publish_all()
-        assert resolve.call_count == 1
-    shortcut_write = next(c for c in mock_endpoint.calls if c["method"] == "POST" and "/shortcuts?" in c["url"])
-    assert shortcut_write["body"]["name"] == "renamed"
-
-
-@pytest.mark.parametrize("bulk", [False, True], ids=["standard", "bulk"])
-def test_lakehouse_strict_duplicate_blocks_first_write(workspace, tmp_path, mock_endpoint, bulk):
-    constants.FEATURE_FLAG.update({
-        FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value,
-        FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value,
-    })
-    workspace.bulk_publish_enabled = bulk
-    workspace.environment_parameter = {
-        "key_value_replace": [
-            {
-                "find_key": "$..name",
-                "replace_value": {"_ALL_": "renamed"},
-                "match_policy": "strict",
-                "item_name": LAKEHOUSE_NAME,
-            }
-        ]
-    }
-    item = _add_lakehouse(
-        workspace,
-        tmp_path,
-        {"lakehouse.metadata.json": {"name": "LH"}, "shortcuts.metadata.json": SHORTCUTS},
-        guid="existing-guid",
-    )
-    original = [file.contents for file in item.item_files]
-    publisher = LakehousePublisher(workspace)
-    expected_error = r"found 2 matches.*Matching files:.*shortcuts\.metadata\.json"
-    if bulk:
-        with pytest.raises(ParameterFileError, match=expected_error):
-            workspace._publish_items([(item.name, item, publisher)])
-    else:
-        with pytest.raises(PublishError) as exc_info:
-            publisher.publish_all()
-        [(name, error)] = exc_info.value.errors
-        assert name == LAKEHOUSE_NAME
-        assert isinstance(error, ParameterFileError)
-        assert "found 2 matches" in str(error)
-        assert "shortcuts.metadata.json (1)" in str(error)
-    assert [file.contents for file in item.item_files] == original
-    assert mock_endpoint.calls == []
-
-
-def test_lakehouse_defers_lenient_shortcut_rule_after_last_strict_rule(workspace, tmp_path, mock_endpoint):
-    constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value)
-    workspace.environment_parameter = {
-        "key_value_replace": [
-            {"find_key": "$[*].name", "replace_value": {"_ALL_": 17}, "match_policy": "strict"},
-            {"find_key": "$[*].name", "replace_value": {"_ALL_": "$items.Lakehouse.MyLakehouse.$id"}},
-        ]
-    }
-    item = _add_lakehouse(workspace, tmp_path, {"shortcuts.metadata.json": SHORTCUTS})
-    with patch("fabric_cicd._parameter._utils.extract_replace_value", side_effect=lambda *_: item.guid) as resolve:
-        _publish(workspace)
-        resolve.assert_not_called()
-        LakehousePublisher(workspace).post_publish_all()
-        resolve.assert_called_once()
-    shortcut_write = next(c for c in mock_endpoint.calls if c["method"] == "POST" and "/shortcuts?" in c["url"])
-    assert shortcut_write["body"]["name"] == "new-lakehouse-guid"
-
-
-def test_lakehouse_deploys_dynamic_shortcut_dependency_before_strict_validation(workspace, tmp_path, mock_endpoint):
-    constants.FEATURE_FLAG.add(FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value)
-    dependency = "$items.Lakehouse.Source.$id"
-    workspace.environment_parameter = {
-        "key_value_replace": [
-            {"find_key": "$[*].name", "replace_value": {"_ALL_": dependency}},
-            {
-                "find_key": "$[?(@.name == 'deployed-id')].path",
-                "replace_value": {"_ALL_": "/Files"},
-                "match_policy": "strict",
-            },
-        ]
-    }
-    item = _add_lakehouse(workspace, tmp_path, {"shortcuts.metadata.json": SHORTCUTS}, guid="existing-guid")
-    original = item.item_files[0].contents
-    workspace.workspace_items = {"Lakehouse": {}}
-    with patch.object(workspace, "_refresh_deployed_items"):
-        with pytest.raises(PublishError) as exc_info:
-            LakehousePublisher(workspace).publish_all()
-        assert "not found as a deployed Lakehouse" in str(exc_info.value.errors[0][1])
-        assert mock_endpoint.calls == []
-        assert item.item_files[0].contents == original
 
 
 def test_lakehouse_definition_publish_flag_is_supported():

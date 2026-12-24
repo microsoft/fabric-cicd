@@ -16,7 +16,7 @@ from fixtures.credentials import DummyTokenCredential
 from fabric_cicd._common._exceptions import ParameterFileError, PublishError
 from fabric_cicd._items._semanticmodel import SemanticModelPublisher
 from fabric_cicd._parameter._tmdl import parse_tmdl_find_key, replace_key_value_tmdl
-from fabric_cicd._parameter._utils import replace_item_key_values
+from fabric_cicd._parameter._utils import check_key_value_match_policy
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
 
@@ -748,11 +748,11 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
     if expected_error is None:
-        replace_item_key_values(workspace, item, _parameterizable_files(item))
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
         return
 
     with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
-        replace_item_key_values(workspace, item, _parameterizable_files(item))
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
     message = str(exc_info.value)
     assert "expression.Server" in message
     assert "SemanticModel 'Sales'" in message
@@ -791,12 +791,12 @@ key_value_replace:
     item = workspace.repository_items["SemanticModel"]["Sales"]
 
     with caplog.at_level("DEBUG", logger="fabric_cicd._parameter._utils"):
-        replace_item_key_values(workspace, item, _parameterizable_files(item))
+        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
     assert any(record.levelname == log_level and expected_log in record.getMessage() for record in caplog.records)
 
     for file in _parameterizable_files(item):
         if file.name != "model.tmdl":
-            assert '"prod.sql" meta' in file.contents
+            assert '"prod.sql" meta' in workspace._replace_parameters(file, item)
 
 
 def test_strict_match_policy_ignores_items_outside_filters(
@@ -818,7 +818,7 @@ key_value_replace:
     )
     finance = workspace.repository_items["SemanticModel"]["Finance"]
 
-    replace_item_key_values(workspace, finance, _parameterizable_files(finance))
+    check_key_value_match_policy(workspace, finance, _parameterizable_files(finance))
 
 
 def test_strict_match_policy_failure_blocks_standard_publish(
@@ -892,7 +892,6 @@ key_value_replace:
     with pytest.raises(PublishError, match="Failed to publish 1 item"):
         SemanticModelPublisher(workspace).publish_all()
 
-    assert rejected.skip_publish is True
     assert accepted.skip_publish is False
     writes = [call.kwargs["url"] for call in mock_endpoint.invoke.call_args_list if call.kwargs["method"] == "POST"]
     assert any("accepted-model-guid/updateDefinition" in url for url in writes)

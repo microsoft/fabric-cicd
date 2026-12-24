@@ -5,14 +5,12 @@
 
 import json
 import logging
-from copy import copy
 
 import dpath
 
 from fabric_cicd import FabricWorkspace, constants
 from fabric_cicd._common._exceptions import FailedPublishedItemStatusError
 from fabric_cicd._common._fabric_endpoint import iter_response_pages
-from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import Publisher
 from fabric_cicd.constants import FeatureFlag
@@ -20,11 +18,6 @@ from fabric_cicd.constants import FeatureFlag
 logger = logging.getLogger(__name__)
 
 SHORTCUTS_METADATA_FILE = "shortcuts.metadata.json"
-
-
-def get_shortcut_file(item_obj: Item) -> File | None:
-    """Return the Lakehouse shortcut definition file, if present."""
-    return next((file for file in item_obj.item_files if file.name == SHORTCUTS_METADATA_FILE), None)
 
 
 def list_deployed_shortcuts(fabric_workspace_obj: FabricWorkspace, item_obj: Item) -> list:
@@ -125,31 +118,23 @@ class ShortcutPublisher(Publisher):
         unpublishes orphaned shortcuts, and publishes all remaining shortcuts.
         """
         from fabric_cicd._common._check_utils import check_regex
-        from fabric_cicd._parameter._utils import last_strict_jsonpath_rule, replace_item_key_values
+        from fabric_cicd._parameter._utils import check_key_value_match_policy
 
         deployed_shortcuts = list_deployed_shortcuts(self.fabric_workspace_obj, self.item_obj)
 
-        shortcut_file_obj = get_shortcut_file(self.item_obj)
+        shortcut_file_obj = next(
+            (file for file in self.item_obj.item_files if file.name == SHORTCUTS_METADATA_FILE), None
+        )
 
         if shortcut_file_obj:
-            workspace = self.fabric_workspace_obj
-            shortcut_copy = copy(shortcut_file_obj)
-            # Bulk includes the shortcut definition; standard excludes only the root shortcut file.
-            was_in_definition = workspace.bulk_publish_enabled or (
-                FeatureFlag.ENABLE_LAKEHOUSE_DEFINITION_PUBLISH.value in constants.FEATURE_FLAG
-                and shortcut_copy.relative_path != SHORTCUTS_METADATA_FILE
+            check_key_value_match_policy(self.fabric_workspace_obj, self.item_obj, [shortcut_file_obj])
+            shortcut_file_obj.contents = self.fabric_workspace_obj._replace_parameters(shortcut_file_obj, self.item_obj)
+            shortcut_file_obj.contents = self.fabric_workspace_obj._replace_logical_ids(shortcut_file_obj.contents)
+            shortcut_file_obj.contents = self.fabric_workspace_obj._replace_workspace_ids(
+                shortcut_file_obj.contents, self.item_obj
             )
-            if not was_in_definition:
-                last_rule = last_strict_jsonpath_rule(workspace, self.item_obj, shortcut_copy)
-                replace_item_key_values(workspace, self.item_obj, [shortcut_copy], after_rule=last_rule)
-                shortcut_copy.contents = workspace._replace_find_values(
-                    shortcut_copy.contents, shortcut_copy, self.item_obj
-                )
-            contents = workspace._replace_logical_ids(shortcut_copy.contents)
-            contents = workspace._replace_workspace_ids(contents, self.item_obj)
 
-            shortcuts = json.loads(contents) or []
-            shortcut_file_obj.contents = contents
+            shortcuts = json.loads(shortcut_file_obj.contents) or []
         else:
             logger.debug("No shortcuts.metadata.json found")
             shortcuts = []

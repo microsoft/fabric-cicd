@@ -8,8 +8,7 @@ import logging
 import os
 import re
 import threading
-from collections.abc import Callable, Sequence
-from copy import copy
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Optional
 
@@ -25,7 +24,6 @@ from fabric_cicd._common._exceptions import (
     ParsingError,
 )
 from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
-from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -648,31 +646,27 @@ class FabricWorkspace:
         from fabric_cicd._parameter._utils import (
             apply_key_value_replace,
             check_replacement,
-            extract_parameter_filters,
-        )
-
-        raw_file = file_obj.contents
-
-        for parameter_dict in self.environment_parameter.get("key_value_replace") or []:
-            filters = extract_parameter_filters(self, parameter_dict)
-            if check_replacement(*filters, item_obj.type, item_obj.name, file_obj.file_path):
-                raw_file, _ = apply_key_value_replace(self, parameter_dict, raw_file, file_obj.file_path)
-
-        return self._replace_find_values(raw_file, file_obj, item_obj)
-
-    def _replace_find_values(self, raw_file: str, file_obj: File, item_obj: Item) -> str:
-        """Apply find_replace rules after the ordered key_value_replace stage."""
-        from fabric_cicd._parameter._utils import (
-            check_replacement,
             extract_find_value,
             extract_parameter_filters,
             extract_replace_value,
             process_environment_key,
         )
 
+        # Parse the file_obj and item_obj
+        raw_file = file_obj.contents
         item_type = item_obj.type
         item_name = item_obj.name
         file_path = file_obj.file_path
+
+        if "key_value_replace" in self.environment_parameter:
+            for parameter_dict in self.environment_parameter.get("key_value_replace"):
+                # Extract the file filter values and set the match condition
+                input_type, input_name, input_path = extract_parameter_filters(self, parameter_dict)
+                filter_match = check_replacement(input_type, input_name, input_path, item_type, item_name, file_path)
+
+                # Perform replacement if condition is met and the file type fits the find_key (TMDL, JSON or YAML)
+                if filter_match:
+                    raw_file, _ = apply_key_value_replace(self, parameter_dict, raw_file, file_path)
 
         if "find_replace" in self.environment_parameter:
             for parameter_dict in self.environment_parameter.get("find_replace"):
@@ -832,19 +826,45 @@ class FabricWorkspace:
 
         item_guid = item.guid
         item_description = item.description
+        item_files = item.item_files
 
         metadata_body = {"displayName": item_name, "type": item_type, "description": item_description}
 
         # Only shell deployment, no definition support (item_type can be overridden via kwargs)
         shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
 
-        item_payload = kwargs.get("prepared_payload")
-        if item_payload is None:
-            item_payload = self._prepare_item_payload(item_name, item_type, exclude_path, func_process_file, **kwargs)
-
         if shell_only_publish:
             combined_body = metadata_body
         else:
+            from fabric_cicd._parameter._utils import check_key_value_match_policy
+
+            item_payload = []
+            # Enforce key_value_replace match_policy across the files that will be parameterized
+            check_key_value_match_policy(
+                self,
+                item,
+                [
+                    file
+                    for file in item_files
+                    if not re.match(exclude_path, file.relative_path)
+                    and file.type == "text"
+                    and not str(file.file_path).endswith(".platform")
+                ],
+            )
+            for file in item_files:
+                if not re.match(exclude_path, file.relative_path):
+                    if file.type == "text" and not str(file.file_path).endswith(".platform"):
+                        # Only enable parameter replacement in Variable Library item definition files
+                        if item_type in (ItemType.VARIABLE_LIBRARY.value, ItemType.DEPLOYMENT_PLAN.value):
+                            file.contents = self._replace_parameters(file, item)
+                        # Apply default processing for all other item definition files
+                        else:
+                            file.contents = func_process_file(self, item, file) if func_process_file else file.contents
+                            file.contents = self._replace_logical_ids(file.contents)
+                            file.contents = self._replace_parameters(file, item)
+                            file.contents = self._replace_workspace_ids(file.contents, item)
+
+                    item_payload.append(file.base64_payload)
             # Some item definitions require specifying the format as multiple API versions exist (i.e. Spark Job Definitions)
             if kwargs.get("api_format"):
                 definition_body = {"definition": {"format": kwargs["api_format"], "parts": item_payload}}
@@ -1043,105 +1063,33 @@ class FabricWorkspace:
         folder_path = item.folder_path or ""
         path_prefix = f"{folder_path}/{item_dir_name}"
 
-        files = [file for file in item.item_files if not re.match(exclude_path, file.relative_path)]
-        parts = self._prepare_publish_files(item, files, func_process_file)
-        for part in parts:
-            part["path"] = f"{path_prefix}/{part['path']}"
-        return parts
+        parts = []
+        # Enforce key_value_replace match_policy across the files that will be parameterized
+        from fabric_cicd._parameter._utils import check_key_value_match_policy
 
-    def _prepare_item_payload(
-        self,
-        item_name: str,
-        item_type: str,
-        exclude_path: str = r"^(?!.*)",
-        func_process_file: Optional[callable] = None,
-        **kwargs,
-    ) -> list[dict]:
-        """
-        Prepares and validates an item's standard-publish definition parts without writing anything.
-
-        Raises the strict match-policy error before any publish request, so callers can validate an item
-        before side effects (for example, pausing Eventstream sources) and pass the result to
-        ``_publish_item`` as ``prepared_payload``.
-        """
-        item = self.repository_items[item_type][item_name]
-        shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
-        definition_files = (
-            []
-            if shell_only_publish
-            else [file for file in item.item_files if not re.match(exclude_path, file.relative_path)]
+        check_key_value_match_policy(
+            self,
+            item,
+            [
+                file
+                for file in item.item_files
+                if not re.match(exclude_path, file.relative_path)
+                and file.type == "text"
+                and not str(file.file_path).endswith(".platform")
+            ],
         )
-        shortcut = None
-        if (
-            item_type == ItemType.LAKEHOUSE.value
-            and FeatureFlag.ENABLE_SHORTCUT_PUBLISH.value in constants.FEATURE_FLAG
-        ):
-            from fabric_cicd._items._shortcuts import get_shortcut_file
-
-            shortcut = get_shortcut_file(item)
-        try:
-            return self._prepare_publish_files(
-                item, definition_files, func_process_file, standard=True, shortcut=shortcut
-            )
-        except (ParameterFileError, ParsingError, ValueError):
-            if item_type in (ItemType.LAKEHOUSE.value, ItemType.SEMANTIC_MODEL.value):
-                # Post-publish hooks still run after an item failure.
-                item.skip_publish = True
-            raise
-
-    def _prepare_publish_files(
-        self,
-        item: Item,
-        files: list[File],
-        func_process_file: Optional[Callable] = None,
-        *,
-        standard: bool = False,
-        shortcut: Optional[File] = None,
-    ) -> list[dict]:
-        """Stage file transformations and commit them only after all item rules succeed."""
-        from fabric_cicd._parameter._utils import last_strict_jsonpath_rule, replace_item_key_values
-
-        parameter_only = standard and item.type in (ItemType.VARIABLE_LIBRARY.value, ItemType.DEPLOYMENT_PLAN.value)
-        staged: dict[Path, File] = {}
-        for file in files:
-            if file.type != "text" or str(file.file_path).endswith(".platform"):
+        for file in item.item_files:
+            if re.match(exclude_path, file.relative_path):
                 continue
-            processed = copy(file)
-            if not parameter_only:
-                if func_process_file:
-                    processed.contents = func_process_file(self, item, processed)
-                if standard:
-                    processed.contents = self._replace_logical_ids(processed.contents)
-            staged[file.file_path] = processed
+            if file.type == "text" and not str(file.file_path).endswith(".platform"):
+                file.contents = func_process_file(self, item, file) if func_process_file else file.contents
+                file.contents = self._replace_parameters(file, item)
 
-        shortcut_copy = None
-        rule_limits = None
-        # Defer rules that cannot affect pre-write validation; their targets may be deployed later.
-        if (
-            shortcut is not None
-            and shortcut.file_path not in staged
-            and (last_rule := last_strict_jsonpath_rule(self, item, shortcut))
-        ):
-            shortcut_copy = copy(shortcut)
-            rule_limits = {shortcut.file_path: last_rule}
+            payload = file.base64_payload
+            payload["path"] = f"{path_prefix}/{file.relative_path}"
+            parts.append(payload)
 
-        rule_files = list(staged.values())
-        if shortcut_copy is not None:
-            rule_files.append(shortcut_copy)
-        replace_item_key_values(self, item, rule_files, rule_limits=rule_limits)
-
-        for processed in staged.values():
-            processed.contents = self._replace_find_values(processed.contents, processed, item)
-            if standard and not parameter_only:
-                processed.contents = self._replace_workspace_ids(processed.contents, item)
-
-        payloads = [staged.get(file.file_path, file).base64_payload for file in files]
-        for file in files:
-            if file.file_path in staged:
-                file.contents = staged[file.file_path].contents
-        if shortcut is not None and shortcut_copy is not None:
-            shortcut.contents = shortcut_copy.contents
-        return payloads
+        return parts
 
     def _unpublish_item(self, item_name: str, item_type: str) -> None:
         """

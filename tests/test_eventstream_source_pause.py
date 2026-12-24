@@ -5,7 +5,6 @@
 
 import base64
 import json
-import logging
 from pathlib import Path
 from threading import Barrier
 from types import MethodType, SimpleNamespace
@@ -15,7 +14,7 @@ import pytest
 from requests import Response
 
 from fabric_cicd import constants, publish_all_items
-from fabric_cicd._common._exceptions import InputError, InvokeError, ParameterFileError, PublishError
+from fabric_cicd._common._exceptions import InputError, InvokeError, PublishError
 from fabric_cicd._common._fabric_endpoint import _format_invoke_log, handle_retry
 from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
@@ -35,7 +34,6 @@ class Deployment:
         ws.repository_items = {}
         ws.deployed_items = {}
         ws.repository_folders = {}
-        ws.environment_parameter = {}
         ws.responses = None
         ws.items_to_include = None
         ws.item_type_in_scope = ["Eventstream", "Environment", "Notebook", "SemanticModel"]
@@ -50,8 +48,6 @@ class Deployment:
         for name in (
             "_publish_item",
             "_publish_items",
-            "_prepare_item_payload",
-            "_prepare_publish_files",
             "_prepare_bulk_item_parts",
             "_apply_publish_filters",
             "_apply_folder_path_filters",
@@ -90,11 +86,6 @@ class Deployment:
             self.definitions[item.guid] = definition
             self.workspace._replace_logical_ids.side_effect = lambda contents: contents
             self.workspace._replace_parameters.side_effect = lambda file, _item: file.contents
-            self.workspace._replace_find_values.side_effect = (
-                lambda contents, _file, item: self.workspace._replace_parameters(
-                    SimpleNamespace(contents=contents), item
-                )
-            )
             self.workspace._replace_workspace_ids.side_effect = lambda contents, _item: contents
         return item
 
@@ -230,32 +221,6 @@ def test_pause_update_resume_and_preserve_inactive_sources(deployment):
         "paused": "Paused",
         "stopped": "Stopped",
     }
-
-
-def test_parameter_rejection_precedes_source_pause(deployment):
-    """A strict parameterization failure must not pause or resume any live source."""
-    d = deployment
-    d.add_item(sources=[d.source("hub"), d.source("sample", source_type="SampleData")])
-    d.workspace._prepare_publish_files.side_effect = ParameterFileError(
-        "strict rule found no match", logging.getLogger(__name__)
-    )
-
-    with pytest.raises(PublishError):
-        d.run()
-
-    assert not any("/eventstreams/" in url for _, url, _ in d.calls)
-    assert d.imports() == []
-
-
-def test_payload_prepared_once_and_reused_after_pause(deployment):
-    """The validated payload is published as-is after pausing, without reprocessing the files."""
-    d = deployment
-    d.add_item()
-    d.run()
-
-    assert d.workspace._prepare_publish_files.call_count == 1
-    assert len(d.actions("/pause")) == 1
-    assert len(d.imports()) == 1
 
 
 @pytest.mark.parametrize("case", ["flag-off", "new", "empty"])

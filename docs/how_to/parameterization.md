@@ -485,10 +485,11 @@ Applies only to `key_value_replace` entries, with both JSONPath and TMDL `find_k
 
 !!! note "Validation details"
 
-    - **Counts:** Matches are counted per item across applicable files that match the rule’s filters and `find_key` format (JSON/YAML for JSONPath; `.tmdl` for TMDL). Counts use preprocessed contents, and rules run in order: each sees earlier replacements. Rules without a value for the current environment and items without applicable files are skipped.
-    - **Strict failures:** Validation runs before publishing the item. The error identifies the rule, `find_key`, and item. The failing item is not published; previously published items are not rolled back.
+    - **Counts:** Matches are counted per item across applicable files that match the rule’s filters and `find_key` format (JSON/YAML for JSONPath; `.tmdl` for TMDL). Matches are counted in the item's source files, before item-specific preprocessing (for example, Report `byPath` conversion) and before earlier rules run, so a rule that relies on preprocessing or on another rule's output is counted against the original content. Rules without a value for the current environment and items without applicable files are skipped.
+    - **Strict failures:** The check runs before the item's files are parameterized and published. The error identifies the rule, `find_key`, and item. The failing item is not published; previously published items are not rolled back.
     - **Scope:** Use `item_name` or `file_path` to limit which items strict validation covers. Without filters, each applicable item must have exactly one match, and validation logs a warning.
-    - **Lakehouses:** Strict counts include definition files and enabled shortcut metadata, counting each file once before the first Lakehouse write. In standard publishing, shortcut rules up to the last applicable strict rule run before that write; later shortcut rules and lenient-only shortcut files run afterward. Deploy any required `$items` targets first. A lenient rule matching once in both phases may not log a multiple-match warning.
+    - **Lakehouses:** Definition files and shortcut metadata are checked separately. The definition check runs when the Lakehouse is published (in standard publishing it excludes the root `shortcuts.metadata.json`; in bulk publishing it includes it), and `shortcuts.metadata.json` is checked again on its own just before shortcuts are published. A strict rule that applies to both must match exactly once in each check.
+    - **Eventstreams:** With Eventstream source pausing enabled, a strict failure occurs after the item's sources are paused; they are resumed as for any other publish failure.
     - **Bulk publishing:** Dependency planning can reject a missing `$items` target based on filters even if `find_key` has no matches. At replacement time, a rule with no matches does not resolve its replacement value.
 
 ```yaml

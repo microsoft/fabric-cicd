@@ -969,7 +969,7 @@ def test_sqldatabase_shell_only_publish(
     platform.contents = json.dumps(metadata)
     if deployed:
         item.guid = "22222222-2222-2222-2222-222222222222"
-    with patch.object(workspace, "_replace_find_values") as parameters:
+    with patch.object(workspace, "_replace_parameters") as parameters:
         SQLDatabasePublisher(workspace).publish_one(item.name, item)
 
     mock_endpoint.invoke.assert_called_once()
@@ -1011,7 +1011,7 @@ def test_sqldatabase_publishes_sql_project_definition(
     with (
         patch.object(workspace, "_refresh_repository_items"),
         patch.object(
-            workspace, "_replace_find_values", side_effect=lambda contents, *_: contents.replace("Table1", "Table2")
+            workspace, "_replace_parameters", side_effect=lambda file, _item: file.contents.replace("Table1", "Table2")
         ),
     ):
         publish.publish_all_items(workspace)
@@ -1171,7 +1171,7 @@ def test_warehouse_shell_only_publish(
         item.guid = "22222222-2222-2222-2222-222222222222"
 
     with (
-        patch.object(warehouse_workspace, "_replace_find_values") as parameters,
+        patch.object(warehouse_workspace, "_replace_parameters") as parameters,
         patch.object(warehouse_workspace, "_replace_logical_ids") as logical_ids,
         patch.object(warehouse_workspace, "_replace_workspace_ids") as workspace_ids,
     ):
@@ -1216,7 +1216,7 @@ def test_warehouse_publishes_sql_project_definition(warehouse_definition_workspa
         patch.object(workspace, "_refresh_repository_items"),
         patch.object(workspace, "_replace_logical_ids", side_effect=lambda contents: contents) as logical_ids,
         patch.object(
-            workspace, "_replace_find_values", side_effect=lambda contents, *_: contents.replace("Table1", "Table2")
+            workspace, "_replace_parameters", side_effect=lambda file, _item: file.contents.replace("Table1", "Table2")
         ) as parameters,
         patch.object(
             workspace, "_replace_workspace_ids", side_effect=lambda contents, _item: contents

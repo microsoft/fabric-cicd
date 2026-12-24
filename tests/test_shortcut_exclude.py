@@ -22,8 +22,6 @@ def mock_fabric_workspace():
     workspace = MagicMock(spec=FabricWorkspace)
     workspace.base_api_url = "https://api.fabric.microsoft.com/v1"
     workspace.shortcut_exclude_regex = None
-    workspace.bulk_publish_enabled = False
-    workspace.environment_parameter = {}
     workspace.endpoint = MagicMock()
 
     # Mock the endpoint invoke method to return empty shortcuts list
@@ -37,7 +35,7 @@ def mock_fabric_workspace():
     workspace.endpoint.invoke.side_effect = mock_invoke
 
     # Mock parameter replacement methods to return content as-is
-    workspace._replace_find_values = lambda contents, *_: contents
+    workspace._replace_parameters = lambda file_obj, _item_obj: file_obj.contents
     workspace._replace_logical_ids = lambda contents: contents
     workspace._replace_workspace_ids = lambda contents, _item_obj: contents
 
@@ -57,7 +55,6 @@ def create_shortcut_file(shortcuts_data):
     """Helper to create a mock file object with shortcut data."""
     file_obj = MagicMock()
     file_obj.name = "shortcuts.metadata.json"
-    file_obj.relative_path = file_obj.name
     file_obj.contents = json.dumps(shortcuts_data)
     return file_obj
 
