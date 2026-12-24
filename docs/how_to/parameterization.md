@@ -4,6 +4,8 @@
 
 To handle environment-specific values committed to git, use a `parameter.yml` file. This file supports programmatically changing values based on the `environment` field passed into the `FabricWorkspace` object. If the environment value is not found in the `parameter.yml` file, any dependent replacements will be skipped. This file should sit in the root of the `repository_directory` folder specified in the FabricWorkspace object.
 
+> **Note:** `.platform` files are excluded from parameterization.
+
 Example of parameter.yml location based on provided repository directory:
 
 ```python
@@ -96,15 +98,22 @@ find_replace:
 
 ### `key_value_replace`
 
-Provides the ability to perform key based replacement operations in JSON and YAML files. This will look for a specific key using a valid JSONPath expression and replace every found instance in every file. Specify the `find_key` and the `replace_value` for each environment (e.g., PPE, PROD). Optional fields, including `item_type`, `item_name`, and `file_path`, can be used as file filters for more fine-grained control over where the replacement occurs. Refer to https://jsonpath.com/ for a simple to use JSONPath evaluator.
+Use `key_value_replace` to replace values by key or path, such as a notebook ID in a Data Pipeline or a server name in a Semantic Model.
 
-Note: A common use case for this parameter is to replace values in key/value file types like Data Pipeline, Schedule files, etc. The `key_value_replace` parameter automatically detects and processes any file containing valid JSON or YAML content, regardless of file extension (e.g., `.schedules` files). This does not apply to `.platform` files, which are intentionally excluded from parameterization to maintain item integrity.
+**Choose a `find_key` based on the file format:**
 
-The `replace_value` field supports the same dynamic replacement variables as `find_replace`, including `$items` and `$workspace` notation. See the **Dynamic Replacement** section under `find_replace` for details on supported variables and attributes.
+| File format | `find_key` syntax |
+| --- | --- |
+| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. JSONPath must target a value within the document, not the entire document; paths that match the whole document are rejected. |
+| TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [TMDL paths](#tmdl-paths). |
+
+**Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
+
+**Match handling:** Choose lenient (default) or strict. See [`match_policy`](#match_policy) for how each handles matches.
 
 ```yaml
 key_value_replace:
-    # Required fields: key must be JSONPath
+    # Required fields: key must be JSONPath or a TMDL path (expression.<Name> / dataSource.<Name>.<property>)
     - find_key: <find-this-key>
       replace_value:
           <environment-1-key>: <replace-with-this-value>
@@ -113,6 +122,8 @@ key_value_replace:
       item_type: <item-type-filter-value>
       item_name: <item-name-filter-value>
       file_path: <file-path-filter-value>
+      # Optional field: "lenient" (default) or "strict"
+      match_policy: <match-policy-value>
 ```
 
 Example with `$items` notation:
@@ -130,6 +141,31 @@ key_value_replace:
           PROD: "$workspace.$id" # PROD workspace ID
       item_type: "DataPipeline"
 ```
+
+#### TMDL paths
+
+TMDL paths apply only to `.tmdl` files. TMDL paths do not support Semantic Model definitions in `model.bim` (TMSL) format; use JSONPath for those files.
+
+`find_key` input options:
+
+- `expression.<Name>` 
+    - Targets a top-level Power Query parameter
+    - Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified
+    - The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body
+    - Comments inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
+- `dataSource.<Name>.<property>[.<property>...]` 
+    - Targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`
+
+For complete parameter and data-source configuration examples, see [Semantic Models](#semantic-models).
+    
+> **Notes:**
+>
+> - **Structured data sources:** In TOM exports, paths can target TMDL properties such as `connectionDetails.protocol` and `connectionDetails.address.server`. Targeting an embedded JSON member raises an unsupported-path error.
+> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively; the `expression.` and `dataSource.` prefixes are case-sensitive.
+> - **Replacement values:** Use normal YAML syntax in `parameter.yml`; do not add M-specific escaping.
+>     - **M expressions:** Text is quoted and escaped as needed. If the original is unquoted, numbers, booleans, `null`, and single supported M literals (such as `#date(2025, 1, 1)`) stay unquoted.
+>     - **Data-source properties:** Text keeps its casing and literal `#(` sequences. Values keep their existing quoting style unless leading or trailing whitespace requires quotes. Line breaks are not allowed.
+
 
 ### `spark_pool`
 
@@ -253,7 +289,7 @@ The `find_replace` and `key_value_replace` parameters support fabric-cicd define
     - Supports `$workspace.*` variables (e.g., `$workspace.Dev Workspace.$id`)
     - Does **not** support `$items.<item_type>.<item_name>.$<attribute>` because it resolves to target workspace values that cannot exist in source files being searched
     - **Cannot be combined with `is_regex: "true"`** — use either a dynamic replacement variable OR a regex pattern, not both
-- **`find_key`** (`key_value_replace`): does **not** support variables — must be a valid JSONPath expression
+- **`find_key`** (`key_value_replace`): does **not** support variables — must be a valid JSONPath expression or TMDL path
 
 !!! note "Bulk Publish Note"
 
@@ -435,6 +471,37 @@ find_replace:
 - When the `is_regex` field is set to the **string** value `"true"` or `"True"` (case-insensitive), regex pattern matching is enabled.
 - When regex pattern matching is enabled, the `find_value` is interpreted as a regex pattern rather than a literal string.
 - **`is_regex` cannot be combined with dynamic replacement variables** (e.g., `$workspace.*`) in `find_value`. Dynamic replacement variables resolve to plain strings at runtime, making regex matching redundant. Use one feature or the other.
+
+### Match Policy
+
+#### `match_policy`
+
+Applies only to `key_value_replace` entries, with both JSONPath and TMDL `find_key` values. Policy names are case-insensitive.
+
+| Policy | No matches | One match | Multiple matches |
+| --- | --- | --- | --- |
+| `lenient` (default) | Log at debug level; leave the item unchanged | Replace the match | Log a warning listing the matching files; replace all matches |
+| `strict` | Raise an error; make no replacement | Replace the match | Raise an error listing the matching files; make no replacement |
+
+!!! note "Validation details"
+
+    - **Counts:** Matches are counted per item across applicable files that match the rule’s filters and `find_key` format (JSON/YAML for JSONPath; `.tmdl` for TMDL). Matches are counted in the item's source files, before item-specific preprocessing (for example, Report `byPath` conversion) and before earlier rules run, so a rule that relies on preprocessing or on another rule's output is counted against the original content. For example, when a Report's `definition.pbir` uses `datasetReference.byPath`, fabric-cicd converts it to `byConnection` before replacement, so a strict rule targeting the generated `byConnection` keys finds 0 matches; a lenient rule still applies. fabric-cicd already sets the semantic model ID for `byPath` Reports, so such a rule is usually unnecessary. Rules without a value for the current environment and items without applicable files are skipped.
+    - **Strict failures:** The check runs before the item's files are parameterized and published. The error identifies the rule, `find_key`, and item. The failing item is not published; previously published items are not rolled back.
+    - **Scope:** Use `item_name` or `file_path` to limit which items strict validation covers. Without filters, each applicable item must have exactly one match, and validation logs a warning.
+    - **Lakehouses:** Definition files and shortcut metadata are checked separately. The definition check runs when the Lakehouse is published (in standard publishing it excludes the root `shortcuts.metadata.json`; in bulk publishing it includes it), and `shortcuts.metadata.json` is checked again on its own just before shortcuts are published. A strict rule that applies to both must match exactly once in each check.
+    - **Eventstreams:** With Eventstream source pausing enabled, a strict failure occurs after the item's sources are paused; they are resumed as for any other publish failure.
+    - **Bulk publishing:** Dependency planning can reject a missing `$items` target based on filters even if `find_key` has no matches. At replacement time, a rule with no matches does not resolve its replacement value.
+
+```yaml
+key_value_replace:
+    - find_key: expression.ServerName
+      replace_value:
+          PPE: "ppe-server.database.windows.net"
+          PROD: "prod-server.database.windows.net"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+```
 
 ### Supported File Filters
 
@@ -1325,6 +1392,94 @@ find_replace:
     ]
 }
 ```
+
+### Semantic Models
+
+#### `key_value_replace` Parameterization Case
+
+**Case:** A Semantic Model in TMDL format defines Power Query parameters (for example, `ServerName` and `'Database Name'`) in `definition/expressions.tmdl`, plus server and database properties in `definition/dataSources.tmdl`. Their values need to vary by target environment.
+
+**Solution:** Use `key_value_replace` with TMDL path `find_key` values to replace each parameter and data-source property by name. Only the parameter literals and scalar data-source properties change; metadata, lineage tags, annotations, and other lines remain untouched. See [TMDL paths](#tmdl-paths) for supported paths and value formatting.
+
+<span class="md-h4-nonanchor">parameter.yml file</span>
+
+```yaml
+key_value_replace:
+    - find_key: expression.ServerName
+      replace_value:
+          PPE: "ppe-server.database.windows.net"
+          PROD: "prod-server.database.windows.net"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+    - find_key: expression.'Database Name'
+      replace_value:
+          PPE: "SalesPPE"
+          PROD: "SalesPROD"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+    - find_key: "dataSource.Sales.connectionDetails.address.server"
+      replace_value:
+          PPE: "ppe-server.database.windows.net"
+          PROD: "prod-server.database.windows.net"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+    - find_key: "dataSource.Sales.connectionDetails.address.database"
+      replace_value:
+          PPE: "SalesPPE"
+          PROD: "SalesPROD"
+      item_type: "SemanticModel"
+      item_name: "Sales Model"
+      match_policy: "strict"
+```
+
+<span class="md-h4-nonanchor">expressions.tmdl (before)</span>
+
+```tmdl
+expression ServerName = "dev-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
+
+expression 'Database Name' =
+		"SalesDEV" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
+```
+
+<span class="md-h4-nonanchor">expressions.tmdl (after deploying to PROD)</span>
+
+```tmdl
+expression ServerName = "prod-server.database.windows.net" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
+
+expression 'Database Name' =
+		"SalesPROD" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
+```
+
+<span class="md-h4-nonanchor">dataSources.tmdl (before)</span>
+
+```tmdl
+dataSource Sales
+	connectionDetails
+		protocol: tds
+		address
+			server: dev-server.database.windows.net
+			database: SalesDEV
+```
+
+<span class="md-h4-nonanchor">dataSources.tmdl (after deploying to PROD)</span>
+
+```tmdl
+dataSource Sales
+	connectionDetails
+		protocol: tds
+		address
+			server: prod-server.database.windows.net
+			database: SalesPROD
+```
+
+With `match_policy: "strict"`, the deployment fails before the Semantic Model is published if a parameter or data-source property is missing or defined more than once in the item. See [`match_policy`](#match_policy).
 
 ### Reports
 

@@ -1345,13 +1345,13 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement for dev environment
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "dev-server.example.com"
         assert result_data["server"]["port"] == 8080  # Verify other values unchanged
 
         # Test successful replacement for prod environment
-        result = replace_key_value(mock_workspace, param_dict, test_json, "prod")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "prod")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "prod-server.example.com"
 
@@ -1364,7 +1364,7 @@ class TestParameterUtilities:
         }
 
         # Test when environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, test_json, "test")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "test")
         result_data = json.loads(result)
         assert result_data["server"]["host"] == "localhost"  # Original value unchanged
 
@@ -1387,20 +1387,29 @@ class TestParameterUtilities:
         json_content = '{"server": {"host": "localhost", "port": 8080}}'
 
         # Test successful replacement
-        result = replace_key_value(mock_workspace, param_dict, json_content, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, json_content, "dev")
 
         # Parse the JSON result and check the exact value (avoid substring sanitization issues)
         result_json = json.loads(result)
         assert result_json["server"]["host"] == "dev-server.example.com"
 
         # Test with environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, json_content, "test")
+        result, _ = replace_key_value(mock_workspace, param_dict, json_content, "test")
         result_json = json.loads(result)
         assert result_json["server"]["host"] == "localhost"
 
         # Test with invalid JSON content
         with pytest.raises(ValueError, match="Expecting property name"):
             replace_key_value(mock_workspace, param_dict, "{invalid json}", "dev")
+
+    @pytest.mark.parametrize("find_key", ["$", "$ where @", "$.a.`parent`"])
+    @pytest.mark.parametrize("count_only", [False, True])
+    def test_replace_key_value_rejects_document_root_matches(self, mock_workspace, find_key, count_only):
+        """Selectors that resolve to the document root are rejected before counting or updating."""
+        param_dict = {"find_key": find_key, "replace_value": {"dev": {"replaced": True}}}
+
+        with pytest.raises(ValueError, match="the document root cannot be replaced"):
+            replace_key_value(mock_workspace, param_dict, '{"a": 1}', "dev", count_only=count_only)
 
     def test_replace_key_value_with_items_notation(self, mock_workspace):
         """Test replace_key_value function with $items notation."""
@@ -1434,7 +1443,7 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement with $items notation
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["id"] == "test-lakehouse-id-12345"
         assert result_data["lakehouse"]["endpoint"] == "placeholder-endpoint"  # Unchanged
@@ -1448,11 +1457,11 @@ class TestParameterUtilities:
             },
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["endpoint"] == "test-lakehouse.database.windows.net"
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "prod")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "prod")
         result_data = json.loads(result)
         assert result_data["lakehouse"]["endpoint"] == "test-warehouse.database.windows.net"
 
@@ -1477,7 +1486,7 @@ class TestParameterUtilities:
             "replace_value": {"dev": True, "prod": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["enabled"] is True
 
@@ -1487,7 +1496,7 @@ class TestParameterUtilities:
             "replace_value": {"dev": 200, "prod": 300},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["count"] == 200
 
@@ -1500,7 +1509,7 @@ class TestParameterUtilities:
             },
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_json, "dev")
+        result, _ = replace_key_value(mock_workspace, param_dict, test_json, "dev")
         result_data = json.loads(result)
         assert result_data["config"]["lakehouse_id"] == "test-lakehouse-id-12345"
 
@@ -1517,13 +1526,13 @@ class TestParameterUtilities:
         }
 
         # Test successful replacement for dev environment
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "dev-server.example.com"
         assert result_data["server"]["port"] == 8080  # Verify other values unchanged
 
         # Test successful replacement for prod environment
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "prod-server.example.com"
 
@@ -1539,7 +1548,7 @@ class TestParameterUtilities:
         }
 
         # Test when environment not in replace_value
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "test", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "test", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["server"]["host"] == "localhost"  # Original value unchanged
 
@@ -1555,7 +1564,7 @@ server:
             "replace_value": {"dev": "dev-server.example.com"},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         # Unchanged content, including comments, since nothing matched
         assert result == test_yaml
 
@@ -1591,7 +1600,7 @@ for p in ["a", "b"]:
             "replace_value": {"dev": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, notebook, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, notebook, "dev", is_yaml=True)
         # Notebook is published unchanged: prologue and cell markers preserved
         assert result == notebook
 
@@ -1610,7 +1619,7 @@ for p in ["a", "b"]:
         param_dict = {"find_key": "$.server.host", "replace_value": {"dev": "test-server"}}
 
         # Empty YAML should return as-is
-        result = replace_key_value(mock_workspace, param_dict, empty_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, empty_yaml, "dev", is_yaml=True)
         assert result == empty_yaml
 
     def test_replace_key_value_yaml_nested_structure(self, mock_workspace):
@@ -1633,7 +1642,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 5, "prod": 20},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["dynamic_executor_allocation"]["max_executors"] == 5
         assert result_data["dynamic_executor_allocation"]["min_executors"] == 1  # Unchanged
@@ -1644,7 +1653,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 4, "prod": 16},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "prod", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["driver_cores"] == 16
 
@@ -1677,7 +1686,7 @@ runtime_version: "1.2"
         }
 
         # Test successful replacement with $items notation
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["lakehouse"]["id"] == "test-lakehouse-id-12345"
         assert result_data["lakehouse"]["endpoint"] == "placeholder-endpoint"  # Unchanged
@@ -1700,7 +1709,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": True, "prod": False},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["enabled"] is True
 
@@ -1710,7 +1719,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 200, "prod": 300},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["count"] == 200
 
@@ -1720,7 +1729,7 @@ runtime_version: "1.2"
             "replace_value": {"dev": 0.8, "prod": 0.95},
         }
 
-        result = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
+        result, _ = replace_key_value(mock_workspace, param_dict, test_yaml, "dev", is_yaml=True)
         result_data = yaml.safe_load(result)
         assert result_data["config"]["threshold"] == 0.8
 

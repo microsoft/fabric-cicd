@@ -2,6 +2,7 @@
 # Licensed under the MIT License.
 
 import json
+import logging
 import re
 from pathlib import Path
 from unittest import mock
@@ -2665,6 +2666,13 @@ def test_validate_key_value_find_key_requires_root(empty_parameter):
     assert "must be an absolute JSONPath" in msg
 
 
+@pytest.mark.parametrize("find_key", ["$", " $ "])
+def test_validate_key_value_find_key_rejects_document_root(empty_parameter, find_key):
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is False
+    assert "document root cannot be replaced" in msg
+
+
 def test_validate_key_value_find_key_unbalanced_filter(empty_parameter):
     param = {"find_key": '$.variables[?(@.name=="SQL_Server"].value'}
     ok, msg = empty_parameter._validate_key_value_find_key(param)
@@ -3673,3 +3681,82 @@ key_value_replace:
             environment="PPE",
         )
         assert param._search_dynamic_replacement_item_variables_in_parameter_file() is False
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    [
+        "expression.Server",
+        "expression.'Server Name'",
+        "expression.'It''s'",
+        "dataSource.'SQL/dev;db'.connectionString",
+        "dataSource.Src.connectionDetails.address.server",
+    ],
+)
+def test_validate_key_value_find_key_accepts_tmdl_paths(empty_parameter, find_key):
+    """Accept valid TMDL expression and data-source find keys."""
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is True
+    assert msg == "Valid TMDL path"
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    ["expression", "expression.Server.value", "dataSource.Src", "table.Sales.column", "expression.'Unclosed"],
+)
+def test_validate_key_value_find_key_rejects_invalid_tmdl_paths(empty_parameter, find_key):
+    """Reject incomplete, unsupported, and malformed TMDL find keys."""
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is False
+    assert "expression.<Name>" in msg
+
+
+@pytest.mark.parametrize(
+    ("match_policy", "expected"), [("strict", True), ("LENIENT", True), ("exact", False), (1, False)]
+)
+def test_validate_key_value_match_policy_values(empty_parameter, match_policy, expected):
+    """Accept strict and lenient policies while rejecting unsupported values."""
+    param_dict = {
+        "find_key": "expression.Server",
+        "replace_value": {"DEV": "x"},
+        "item_name": "Sales",
+        "match_policy": match_policy,
+    }
+    ok, msg = empty_parameter._validate_required_values("key_value_replace", param_dict)
+    assert ok is expected
+    if not expected:
+        assert msg == constants.PARAMETER_MSGS["invalid match_policy"].format(
+            match_policy, ", ".join(constants.KEY_VALUE_MATCH_POLICIES)
+        )
+
+
+def test_validate_key_value_match_policy_is_allowed_key(empty_parameter):
+    """Allow match_policy in the key_value_replace optional-key set."""
+    keys = ["find_key", "replace_value", "item_type", "item_name", "file_path", "match_policy"]
+    ok, _ = empty_parameter._validate_parameter_keys("key_value_replace", keys)
+    assert ok is True
+
+
+def test_validate_key_value_strict_without_filters_warns(empty_parameter, caplog):
+    """Warn when strict matching is used without item or file filters."""
+    param_dict = {"find_key": "expression.Server", "replace_value": {"DEV": "x"}, "match_policy": "strict"}
+    with caplog.at_level(logging.WARNING):
+        ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)
+    assert ok is True
+    expected_warning = constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict["find_key"])
+    assert expected_warning in caplog.text
+
+
+def test_validate_key_value_strict_with_filter_does_not_warn(empty_parameter, caplog):
+    """Do not warn when strict matching has an item or file filter."""
+    param_dict = {
+        "find_key": "expression.Server",
+        "replace_value": {"DEV": "x"},
+        "item_name": "Sales Model",
+        "match_policy": "strict",
+    }
+    with caplog.at_level(logging.WARNING):
+        ok, _ = empty_parameter._validate_key_value_match_policy(param_dict)
+    assert ok is True
+    expected_warning = constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict["find_key"])
+    assert expected_warning not in caplog.text

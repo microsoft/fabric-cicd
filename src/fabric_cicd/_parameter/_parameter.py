@@ -14,6 +14,7 @@ import yaml
 
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import ParsingError
+from fabric_cicd._parameter._tmdl import parse_tmdl_find_key
 from fabric_cicd._parameter._utils import (
     is_valid_structure,
     parse_dynamic_variable,
@@ -48,7 +49,7 @@ class Parameter:
         "spark_pool_replace_value": {"type", "name"},
         "key_value_replace": {
             "minimum": {"find_key", "replace_value"},
-            "maximum": {"find_key", "replace_value", "item_type", "item_name", "file_path"},
+            "maximum": {"find_key", "replace_value", "item_type", "item_name", "file_path", "match_policy"},
         },
         "gateway_binding": {
             "minimum": {"gateway_id", "dataset_name"},
@@ -779,27 +780,58 @@ class Parameter:
             if not is_valid:
                 return False, msg
 
+            is_valid, msg = self._validate_key_value_match_policy(param_dict)
+            if not is_valid:
+                return False, msg
+
         return True, constants.PARAMETER_MSGS["valid required values"].format(param_name)
 
     def _validate_key_value_find_key(self, param_dict: dict) -> tuple[bool, str]:
-        """Validate the `find_key` JSONPath for key_value_replace (compile-only)."""
+        """Validate the `find_key` for key_value_replace: an absolute JSONPath (compile-only) or a TMDL path."""
         find_key = param_dict.get("find_key")
         if not find_key or not isinstance(find_key, str) or not find_key.strip():
             return False, "Missing or empty 'find_key' for key_value_replace"
 
-        # Require absolute JSONPath root to avoid ambiguous relative paths
+        # TMDL paths target Semantic Model parameters/data sources by name
         if not find_key.strip().startswith("$"):
-            return False, "find_key must be an absolute JSONPath starting with '$'"
+            if parse_tmdl_find_key(find_key) is not None:
+                return True, "Valid TMDL path"
+            return False, constants.PARAMETER_MSGS["invalid key_value_replace find_key"].format(find_key)
 
         try:
+            from jsonpath_ng import Root
+
             # jsonpath_ng.ext.parse supports extended JSONPath (dot/bracket)
             from jsonpath_ng.ext import parse
 
-            parse(find_key)
+            expression = parse(find_key)
         except Exception as e:
             return False, f"Invalid JSONPath expression '{find_key}': {e}"
 
+        if isinstance(expression, Root):
+            return False, f"Invalid JSONPath expression '{find_key}': the document root cannot be replaced"
+
         return True, "Valid JSONPath"
+
+    def _validate_key_value_match_policy(self, param_dict: dict) -> tuple[bool, str]:
+        """Validate the optional `match_policy` for key_value_replace ('strict' or 'lenient')."""
+        if "match_policy" not in param_dict:
+            return True, "No match_policy"
+
+        match_policy = param_dict.get("match_policy")
+        if not isinstance(match_policy, str) or match_policy.lower() not in constants.KEY_VALUE_MATCH_POLICIES:
+            return False, constants.PARAMETER_MSGS["invalid match_policy"].format(
+                match_policy, ", ".join(constants.KEY_VALUE_MATCH_POLICIES)
+            )
+
+        if match_policy.lower() == "strict" and not any(
+            param_dict.get(key) for key in ("item_type", "item_name", "file_path")
+        ):
+            logger.warning(
+                constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict.get("find_key"))
+            )
+
+        return True, "Valid match_policy"
 
     def _validate_find_regex(self, param_name: str, param_dict: dict) -> tuple[bool, str]:
         """Validate the find_value is a valid regex if is_regex is set to true."""

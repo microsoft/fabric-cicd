@@ -18,11 +18,15 @@ from pathlib import Path
 from typing import Optional, Union
 
 import yaml
+from jsonpath_ng import Root
 from jsonpath_ng.ext import parse
 
 import fabric_cicd.constants as constants
 from fabric_cicd import FabricWorkspace
-from fabric_cicd._common._exceptions import InputError, ParsingError
+from fabric_cicd._common._check_utils import check_valid_json_content, check_valid_yaml_content
+from fabric_cicd._common._exceptions import InputError, ParameterFileError, ParsingError
+from fabric_cicd._common._item import Item
+from fabric_cicd._parameter._tmdl import replace_key_value_tmdl
 from fabric_cicd.constants import ItemType
 
 logger = logging.getLogger(__name__)
@@ -122,7 +126,6 @@ def extract_find_value(
         find_value_var = find_value
         find_value = extract_replace_value(workspace_obj, find_value)
         logger.debug(f"Resolved variable {find_value_var} in find_value to: {find_value}")
-
         # Guard against empty resolved value — prevents "" in file_content (always True) causing file corruption
         if not find_value:
             return {"pattern": "", "is_regex": False, "has_matches": False, "ignore_case": ignore_case}
@@ -137,14 +140,12 @@ def extract_find_value(
 
         # Validate structure (to catch bad patterns early)
         _validate_regex_structure(compiled, find_value)
-
         # If file excluded by filters, do not search — return no-match but keep validation
         if not filter_match:
             return {"pattern": find_value, "is_regex": True, "has_matches": False, "ignore_case": ignore_case}
 
         matches = list(re.finditer(compiled, file_content))
         _validate_regex_pattern(matches, find_value)
-
         return {"pattern": find_value, "is_regex": True, "has_matches": bool(matches), "ignore_case": ignore_case}
 
     # Non-regex find_value
@@ -192,7 +193,6 @@ def extract_replace_value(workspace_obj: FabricWorkspace, replace_value: str, ge
 
     # Parse and validate the dynamic variable to determine its kind and components
     parsed_variable = parse_dynamic_variable(replace_value)
-
     # Workspace and cross-workspace item variables are resolved through the workspace path
     if parsed_variable.kind == "workspace" or parsed_variable.workspace_name is not None:
         if get_dataflow_name:
@@ -228,24 +228,15 @@ def parse_dynamic_variable(variable: str) -> ParsedDynamicVariable:
     # $items.<type>.<name>.$<attribute>
     if variable.startswith(constants.ITEM_VARIABLE_PREFIX):
         item_type, item_name, attribute = parse_item_variable(variable)
-        return ParsedDynamicVariable(
-            kind="item",
-            item_type=item_type,
-            item_name=item_name,
-            attribute=attribute,
-        )
+        return ParsedDynamicVariable(kind="item", item_type=item_type, item_name=item_name, attribute=attribute)
 
     # All $workspace-prefixed forms
     if variable.startswith(constants.WORKSPACE_VARIABLE_PREFIX):
         # Fixed current workspace attributes, such as $workspace.$id
         if variable in constants.WORKSPACE_VARIABLE_ATTRIBUTES:
-            return ParsedDynamicVariable(
-                kind="workspace",
-                attribute=constants.WORKSPACE_VARIABLE_ATTRIBUTES[variable],
-            )
+            return ParsedDynamicVariable(kind="workspace", attribute=constants.WORKSPACE_VARIABLE_ATTRIBUTES[variable])
 
         var_string = variable.removeprefix(constants.WORKSPACE_VARIABLE_PREFIX)
-
         # Parse cross-workspace item variables and validate workspace name exists before the .$items. segment.
         if (
             var_string.startswith(constants.ITEM_VARIABLE_PREFIX)
@@ -260,14 +251,14 @@ def parse_dynamic_variable(variable: str) -> ParsedDynamicVariable:
                 attribute=attribute,
             )
 
-        # Check for unsupported current-workspace syntax (e.g., $workspace.$unknown, $workspace.$items)
+        # Check for unsupported current-workspace syntax (e.g. $workspace.$unknown, $workspace.$items)
         if var_string.startswith("$"):
             msg = constants.DYNAMIC_VARIABLE_MSGS["workspace_current_syntax"].format(
                 variable, constants.WORKSPACE_VARIABLES_FIXED
             )
             raise ParsingError(msg, logger)
 
-        # Check for unsupported attribute on a named workspace (e.g., $workspace.<name>.$unknown)
+        # Check for unsupported attribute on a named workspace (e.g. $workspace.<name>.$unknown)
         if ".$" in var_string and not var_string.endswith(".$id"):
             attribute = var_string.rsplit(".$", 1)[1]
             msg = constants.DYNAMIC_VARIABLE_MSGS["workspace_attribute"].format(attribute)
@@ -329,7 +320,6 @@ def parse_cross_workspace_item_variable(variable: str) -> tuple[str, str, str, s
 
     items_info, attribute = items_part.rsplit(".$", 1)
     attribute = _validate_and_normalize_item_variable_attribute(variable, attribute, expected_format)
-
     # Extract and validate the item type and name from the items part
     item_type, item_name = _extract_item_variable_components(variable, items_info)
 
@@ -640,8 +630,13 @@ def process_environment_key(environment: str, replace_value_dict: dict) -> dict:
 
 
 def replace_key_value(
-    workspace_obj: FabricWorkspace, param_dict: dict, content: str, env: str, is_yaml: bool = False
-) -> str:
+    workspace_obj: FabricWorkspace,
+    param_dict: dict,
+    content: str,
+    env: str,
+    is_yaml: bool = False,
+    count_only: bool = False,
+) -> tuple[str, int]:
     """A function to replace key values in a JSON or YAML using parameterization. It uses jsonpath_ng to find and replace values in the JSON.
 
     Args:
@@ -650,6 +645,10 @@ def replace_key_value(
         content: the JSON/YAML content to be modified.
         env: The environment variable to be used for replacement.
         is_yaml: A boolean indicating if the content is YAML (default is False for JSON).
+        count_only: When True, only count the matches and return the content unchanged.
+
+    Returns:
+        A tuple of the (possibly updated) content and the number of matches found for the target environment.
     """
     # Parse content to a dictionary based on format (YAML or JSON)
     if is_yaml:
@@ -660,7 +659,7 @@ def replace_key_value(
 
         # Handle empty YAML files
         if data is None:
-            return content
+            return content, 0
     else:
         try:
             data = json.loads(content)
@@ -669,9 +668,20 @@ def replace_key_value(
 
     # Extract the jsonpath expression from the find_key attribute of the param_dict
     jsonpath_expr = parse(param_dict["find_key"])
-    replace_value_dict = process_environment_key(workspace_obj.environment, param_dict["replace_value"])
+    replace_value_dict = process_environment_key(workspace_obj.environment, dict(param_dict["replace_value"]))
+    if env not in replace_value_dict:
+        return content, 0
+
+    matches = jsonpath_expr.find(data)
+    # Root-equivalent selectors (e.g. "$ where @" or "$.a.`parent`") would replace the whole document
+    if any(isinstance(match.full_path, Root) for match in matches):
+        msg = f"Invalid JSONPath expression '{param_dict['find_key']}': the document root cannot be replaced"
+        raise ValueError(msg)
+    if count_only or not matches:
+        return content, len(matches)
+
     replacement_made = False
-    for match in jsonpath_expr.find(data):
+    for match in matches:
         # If the env is present in the replace_value array perform the replacement
         if env in replace_value_dict:
             try:
@@ -679,7 +689,7 @@ def replace_key_value(
                 processed_value = replace_value_dict[env]
                 if isinstance(processed_value, str):
                     processed_value = extract_replace_value(workspace_obj, processed_value)
-                match.full_path.update(data, processed_value)
+                data = match.full_path.update(data, processed_value)
                 replacement_made = True
                 logger.debug(
                     f"Value: {match.value} found at path: {match.full_path} to be replaced with value: {processed_value}"
@@ -689,9 +699,119 @@ def replace_key_value(
 
     # Return the original content untouched when no replacement occurred
     if not replacement_made:
-        return content
+        return content, 0
 
-    return yaml.dump(data, default_flow_style=False, allow_unicode=True) if is_yaml else json.dumps(data)
+    updated = yaml.dump(data, default_flow_style=False, allow_unicode=True) if is_yaml else json.dumps(data)
+    return updated, len(matches)
+
+
+def apply_key_value_replace(
+    workspace_obj: FabricWorkspace,
+    param_dict: dict,
+    content: str,
+    file_path: Path,
+    count_only: bool = False,
+) -> tuple[str, Optional[int]]:
+    """Route a key_value_replace entry to the content handler matching its key and file format."""
+    file_suffix = Path(file_path).suffix.lower()
+    find_key = param_dict.get("find_key")
+    is_jsonpath = isinstance(find_key, str) and find_key.strip().startswith("$")
+
+    # Rules are evaluated per file; None marks a key/file-format mismatch, not a zero-match result
+    if file_suffix == ".tmdl":
+        if is_jsonpath:
+            return content, None
+        return replace_key_value_tmdl(
+            workspace_obj,
+            param_dict,
+            content,
+            count_only=count_only,
+            file_label=str(file_path),
+        )
+
+    # The JSON and YAML replacers accept JSONPath keys only
+    if not is_jsonpath:
+        return content, None
+
+    if check_valid_json_content(content):
+        return replace_key_value(workspace_obj, param_dict, content, workspace_obj.environment, count_only=count_only)
+
+    if file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(content):
+        return replace_key_value(
+            workspace_obj, param_dict, content, workspace_obj.environment, is_yaml=True, count_only=count_only
+        )
+
+    return content, None
+
+
+def check_key_value_match_policy(workspace_obj: FabricWorkspace, item_obj: Item, files: list) -> None:
+    """Enforce each key_value_replace match_policy across the applicable files of an item."""
+    environment_parameter = getattr(workspace_obj, "environment_parameter", None)
+    entries = environment_parameter.get("key_value_replace") if isinstance(environment_parameter, dict) else None
+    if not entries or not isinstance(entries, list):
+        return
+
+    multiple_entries = len(entries) > 1
+    for entry_num, parameter_dict in enumerate(entries, start=1):
+        replace_value = parameter_dict.get("replace_value")
+        if not isinstance(replace_value, dict):
+            continue
+        # Normalize a copy because process_environment_key rewrites a lone _ALL_ key
+        if workspace_obj.environment not in process_environment_key(workspace_obj.environment, dict(replace_value)):
+            continue
+
+        input_type, input_name, input_path = extract_parameter_filters(workspace_obj, parameter_dict)
+        in_scope = False
+        matched_files: list[tuple[str, int]] = []
+        # Count across filtered files without mutating their contents
+        for file in files:
+            if not check_replacement(input_type, input_name, input_path, item_obj.type, item_obj.name, file.file_path):
+                continue
+            _, count = apply_key_value_replace(
+                workspace_obj, parameter_dict, file.contents, file.file_path, count_only=True
+            )
+            if count is None:
+                # This rule targets another file format, so it is not part of the total
+                continue
+            in_scope = True
+            if count:
+                matched_files.append((file.relative_path, count))
+
+        if not in_scope:
+            continue
+
+        # Match policy applies to the item's combined count, not to each file separately
+        total = sum(count for _, count in matched_files)
+        if total == 1:
+            continue
+
+        find_key = parameter_dict.get("find_key")
+        entry_label = f"key_value_replace {entry_num}" if multiple_entries else "key_value_replace"
+        item_label = f"{item_obj.type} '{item_obj.name}'"
+        policy = str(parameter_dict.get("match_policy", "lenient")).lower()
+        files_detail = ", ".join(f"{path} ({count})" for path, count in matched_files)
+
+        # Strict mode blocks publish; lenient mode reports the count and proceeds
+        if policy == "strict":
+            if total == 0:
+                msg = (
+                    f"{entry_label} with match_policy 'strict': find_key '{find_key}' found no match in "
+                    f"{item_label}; expected exactly one"
+                )
+            else:
+                msg = (
+                    f"{entry_label} with match_policy 'strict': find_key '{find_key}' found {total} matches in "
+                    f"{item_label}; expected exactly one. Matching files: {files_detail}"
+                )
+            raise ParameterFileError(msg, logger)
+
+        if total == 0:
+            logger.debug(f"{entry_label}: find_key '{find_key}' found no match in {item_label}")
+        else:
+            logger.warning(
+                f"{entry_label}: find_key '{find_key}' found {total} matches in {item_label}; replacing all. "
+                f"Matching files: {files_detail}"
+            )
 
 
 def replace_variables_in_parameter_file(raw_file: str) -> str:

@@ -118,6 +118,7 @@ class ShortcutPublisher(Publisher):
         unpublishes orphaned shortcuts, and publishes all remaining shortcuts.
         """
         from fabric_cicd._common._check_utils import check_regex
+        from fabric_cicd._parameter._utils import check_key_value_match_policy
 
         deployed_shortcuts = list_deployed_shortcuts(self.fabric_workspace_obj, self.item_obj)
 
@@ -126,6 +127,7 @@ class ShortcutPublisher(Publisher):
         )
 
         if shortcut_file_obj:
+            check_key_value_match_policy(self.fabric_workspace_obj, self.item_obj, [shortcut_file_obj])
             shortcut_file_obj.contents = self.fabric_workspace_obj._replace_parameters(shortcut_file_obj, self.item_obj)
             shortcut_file_obj.contents = self.fabric_workspace_obj._replace_logical_ids(shortcut_file_obj.contents)
             shortcut_file_obj.contents = self.fabric_workspace_obj._replace_workspace_ids(

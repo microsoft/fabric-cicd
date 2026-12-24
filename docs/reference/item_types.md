@@ -124,6 +124,7 @@
     - **Resuming:** After the update definition, the feature attempts to resume sources whose pause was attempted. Sources removed by a successful update are skipped.
     - **Recovery:** If pausing or publishing fails, fabric-cicd still tries to resume the sources it attempted to pause. If you see a recovery warning, check the affected sources in Fabric and resume them manually if needed.
     - **Exclusions:** Excluded Eventstreams are not queried, paused, or resumed. New Eventstreams skip source management.
+    - **Parameterization:** The definition is parameterized after sources are paused. If a `match_policy: "strict"` rule fails, the Eventstream is not published and the sources it paused are resumed as for any other publish failure.
     - **Source compatibility:** Not all source types support pause and resume. This feature attempts to pause every running source, so unsupported sources can cause deployment failures. Before enabling the flag, check the [Fabric pause/resume support table](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/event-streams/pause-resume-data-streams).
 
 ## Graph Model
@@ -248,8 +249,8 @@
 ## Semantic Model
 
 - **Parameterization:**
-    - Semantic Models connected to sources outside of the same workspace always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
-    - Semantic Models connected to sources within the same workspace may or may not be re-pointed; it is best to test this before taking a dependency. Use the `find_replace` section of the `parameter.yml` file as needed.
+    - Semantic Models connected to sources outside the same workspace always point to the original source unless parameterized in `parameter.yml`.
+    - Semantic Models connected to sources within the same workspace may or may not be re-pointed; test this before taking a dependency. Use `find_replace` or [`key_value_replace`](../how_to/parameterization.md#key_value_replace) (TMDL models support TMDL paths; `model.bim` TMSL models use JSONPath) as needed.
 - **Automatic Connection Binding:**
     - Use the `semantic_model_binding` parameter in `parameter.yml` to automatically bind Semantic Model connections after deployment, removing the need for manual connection configuration on initial deployment.
     - **Note:** Only a single connection binding per Semantic Model is currently supported. If your Semantic Model uses multiple connections, additional connections must be configured manually after deployment.

@@ -348,6 +348,8 @@ ASYNC_PROVISIONED_ATTRIBUTES = frozenset({"sqlendpoint", "sqlendpointfqdn", "sql
 PARAMETER_FILE_NAME = "parameter.yml"
 # Allowed YAML file extensions for key_value_replace parameterization
 YAML_FILE_EXTENSIONS = (".yml", ".yaml")
+# Allowed match_policy values for key_value_replace (lenient is the default)
+KEY_VALUE_MATCH_POLICIES = ("lenient", "strict")
 # Parameters to validate
 PARAM_NAMES = ["find_replace", "key_value_replace", "spark_pool", "semantic_model_binding"]
 
@@ -393,6 +395,9 @@ PARAMETER_MSGS = {
     "valid keys": "{} contains valid keys",
     "mixed format": "Parameter '{}' contains mixed format keys (legacy and new format cannot be combined)",
     "missing required value": "Missing value for '{}' key in {}",
+    "invalid key_value_replace find_key": "Invalid find_key '{}': must be an absolute JSONPath ('$...') or TMDL path (expression.<Name> or dataSource.<Name>.<property>)",
+    "invalid match_policy": "Invalid match_policy '{}'; allowed values: {}",
+    "strict match_policy without filters": "Strict match_policy for find_key '{}' has no filters; each published item with applicable files must match exactly once.",
     "valid required values": "Required values in {} are valid",
     "missing replace value": "{} is missing a replace value for '{}' environment'",
     "valid replace value": "Values in 'replace_value' dict in {} are valid",
