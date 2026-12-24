@@ -151,8 +151,9 @@ class TestParameterUtilities:
         }
         mock_ws.deployed_items = {}
         mock_ws._get_item_inventory.side_effect = lambda: (mock_ws.deployed_items, mock_ws.workspace_items)
-        # Mock _refresh_deployed_items to avoid API calls in all tests using this fixture
+        # Mock inventory refreshes to avoid API calls in all tests using this fixture
         mock_ws._refresh_deployed_items = MagicMock()
+        mock_ws._refresh_item_inventory_for_attribute = MagicMock()
         return mock_ws
 
     def test_extract_find_value(self):
@@ -592,7 +593,7 @@ class TestParameterUtilities:
         ],
     )
     def test_extract_item_attribute_handles_refresh_errors(self, mock_workspace, error, expected_message):
-        mock_workspace._refresh_deployed_items.side_effect = error
+        mock_workspace._refresh_item_inventory_for_attribute.side_effect = error
 
         with pytest.raises(ParsingError, match=re.escape(expected_message)):
             _extract_item_attribute(mock_workspace, "$items.Notebook.Example.$id")
@@ -601,14 +602,16 @@ class TestParameterUtilities:
     def test_extract_item_attribute_refreshes_missing_value(self, mock_workspace, initial_items):
         mock_workspace.workspace_items = initial_items
 
-        def refresh():
+        def refresh(*_args):
             mock_workspace.workspace_items = {"Lakehouse": {"Test_Lakehouse": {"sqlendpoint": "new-endpoint"}}}
 
-        mock_workspace._refresh_deployed_items.side_effect = refresh
+        mock_workspace._refresh_item_inventory_for_attribute.side_effect = refresh
         variable = "$items.Lakehouse.Test_Lakehouse.$sqlendpoint"
         assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
         assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
-        mock_workspace._refresh_deployed_items.assert_called_once()
+        mock_workspace._refresh_item_inventory_for_attribute.assert_called_once_with(
+            "Lakehouse", "Test_Lakehouse", "sqlendpoint"
+        )
 
     def test_extract_workspace_id_direct(self, mock_workspace):
         """Tests _extract_workspace_id with direct workspace ID variable."""

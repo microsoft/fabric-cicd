@@ -38,6 +38,13 @@ _DeployedItems = dict[str, dict[str, Item]]
 _WorkspaceItems = dict[str, dict[str, dict[str, str]]]
 
 
+def _find_workspace_item_attribute(
+    workspace_items: _WorkspaceItems, item_type: str, item_name: str, attr_name: str
+) -> Optional[str]:
+    """Return a populated item attribute from a workspace inventory, or None when it is missing or empty."""
+    return workspace_items.get(item_type, {}).get(item_name, {}).get(attr_name) or None
+
+
 class FabricWorkspace:
     """A class to manage and publish workspace items to the Fabric API."""
 
@@ -574,9 +581,24 @@ class FabricWorkspace:
     def _refresh_deployed_items(self) -> None:
         """Publish both inventories together after all item metadata has been collected."""
         with self._item_inventory_refresh_lock:
-            inventory = self._build_item_inventory()
-            with self._item_inventory_lock:
-                self._item_inventory = inventory
+            self._rebuild_item_inventory()
+
+    def _refresh_item_inventory_for_attribute(self, item_type: str, item_name: str, attr_name: str) -> None:
+        """
+        Refresh the inventory after an attribute lookup miss, unless a concurrent refresh already populated it.
+
+        Concurrent misses for the same attribute wait for one refresh instead of each rebuilding the inventory.
+        """
+        with self._item_inventory_refresh_lock:
+            _, workspace_items = self._get_item_inventory()
+            if _find_workspace_item_attribute(workspace_items, item_type, item_name, attr_name) is None:
+                self._rebuild_item_inventory()
+
+    def _rebuild_item_inventory(self) -> None:
+        """Build and publish a new inventory. The caller must hold the inventory refresh lock."""
+        inventory = self._build_item_inventory()
+        with self._item_inventory_lock:
+            self._item_inventory = inventory
 
     def _build_item_inventory(self) -> tuple[_DeployedItems, _WorkspaceItems]:
         """Build a new inventory without modifying the snapshot that workers are using."""

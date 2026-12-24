@@ -7,7 +7,7 @@ import re
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from threading import Event
+from threading import Event, Lock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,6 +15,7 @@ import yaml
 from fixtures.credentials import DummyTokenCredential
 
 from fabric_cicd import configure_fabric_fqdn
+from fabric_cicd._common._exceptions import ParsingError
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
 from fabric_cicd._parameter._utils import extract_replace_value
@@ -2261,6 +2262,84 @@ def test_concurrent_refreshes_are_serialized(
 
     assert build_count == 2
     assert second_build_started.is_set()
+
+
+class _SignalingLock:
+    """Lock that signals when a caller has to wait for it."""
+
+    def __init__(self):
+        self._lock = Lock()
+        self.waiting = Event()
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self.waiting.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *_args):
+        self._lock.release()
+
+
+def test_concurrent_attribute_misses_share_one_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace._item_inventory_refresh_lock = _SignalingLock()
+    refreshed_inventory = (
+        {"Lakehouse": {"NewLH": Item("Lakehouse", "NewLH", "", "lakehouse-id")}},
+        {"Lakehouse": {"NewLH": {"id": "lakehouse-id"}}},
+    )
+    build_started = Event()
+    finish_build = Event()
+
+    def build_inventory():
+        build_started.set()
+        assert finish_build.wait(timeout=10)
+        return refreshed_inventory
+
+    variable = "$items.Lakehouse.NewLH.$id"
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=build_inventory) as build,
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(extract_replace_value, workspace, variable)
+        try:
+            assert build_started.wait(timeout=5)
+            second = executor.submit(extract_replace_value, workspace, variable)
+            assert workspace._item_inventory_refresh_lock.waiting.wait(timeout=5)
+        finally:
+            finish_build.set()
+
+        assert first.result(timeout=5) == "lakehouse-id"
+        assert second.result(timeout=5) == "lakehouse-id"
+
+    build.assert_called_once()
+    assert workspace._get_item_inventory() is refreshed_inventory
+
+
+def test_attribute_miss_rebuilds_when_value_is_still_absent(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace.workspace_items = {"Lakehouse": {"PendingLH": {"id": "lakehouse-id", "sqlendpoint": ""}}}
+
+    with (
+        patch.object(workspace, "_build_item_inventory", return_value=({}, workspace.workspace_items)) as build,
+        pytest.raises(
+            ParsingError,
+            match=re.escape("Value does not exist for attribute 'sqlendpoint' in the Lakehouse item 'PendingLH'"),
+        ),
+    ):
+        extract_replace_value(workspace, "$items.Lakehouse.PendingLH.$sqlendpoint")
+
+    build.assert_called_once()
 
 
 def test_refresh_deployed_items_tolerates_missing_sqlendpoint(temp_workspace_dir, valid_workspace_id, caplog):

@@ -24,6 +24,7 @@ import fabric_cicd.constants as constants
 from fabric_cicd import FabricWorkspace
 from fabric_cicd._common._exceptions import InputError, ParsingError
 from fabric_cicd.constants import ItemType
+from fabric_cicd.fabric_workspace import _find_workspace_item_attribute
 
 logger = logging.getLogger(__name__)
 
@@ -536,12 +537,12 @@ def _extract_item_attribute(
             # Return None for non-existent item
             return None
 
-        # First attempt to reuse the last complete inventory. Refresh once on a miss, including
-        # attributes that may not have been provisioned at the previous refresh.
+        # Reuse the last complete inventory. On a miss, including an attribute that was not yet
+        # provisioned at the previous refresh, refresh unless a concurrent refresh already found it.
         _, workspace_items = workspace_obj._get_item_inventory()
-        attr_value = workspace_items.get(item_type, {}).get(item_name, {}).get(attr_name)
-        if not attr_value:
-            workspace_obj._refresh_deployed_items()
+        attr_value = _find_workspace_item_attribute(workspace_items, item_type, item_name, attr_name)
+        if attr_value is None:
+            workspace_obj._refresh_item_inventory_for_attribute(item_type, item_name, attr_name)
             _, workspace_items = workspace_obj._get_item_inventory()
             if item_type not in workspace_items:
                 msg = f"Item type '{item_type}' is invalid or not found in deployed items"
