@@ -11,6 +11,7 @@ import dpath
 
 from fabric_cicd import FabricWorkspace, constants
 from fabric_cicd._common._exceptions import FailedPublishedItemStatusError
+from fabric_cicd._common._fabric_endpoint import iter_response_pages
 from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import Publisher
@@ -37,15 +38,11 @@ def list_deployed_shortcuts(fabric_workspace_obj: FabricWorkspace, item_obj: Ite
     request_url = f"{fabric_workspace_obj.base_api_url}/items/{item_obj.guid}/shortcuts"
     deployed_shortcut_paths = []
 
-    while request_url:
-        # https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/list-shortcuts
-        response = fabric_workspace_obj.endpoint.invoke(method="GET", url=request_url)
-
+    # https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/list-shortcuts
+    for response in iter_response_pages(fabric_workspace_obj.endpoint, request_url):
         # Handle cases where the response body is empty
         shortcuts = response["body"].get("value", [])
         deployed_shortcut_paths.extend(f"{shortcut['path']}/{shortcut['name']}" for shortcut in shortcuts)
-
-        request_url = response["header"].get("continuationUri", None)
 
     return deployed_shortcut_paths
 

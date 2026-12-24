@@ -9,6 +9,7 @@ from typing import Optional
 
 from fabric_cicd import FabricWorkspace, constants
 from fabric_cicd._common._exceptions import FailedPublishedItemStatusError
+from fabric_cicd._common._fabric_endpoint import iter_response_pages
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd._items._base_publisher import ItemPublisher
@@ -186,18 +187,16 @@ def get_connections(fabric_workspace_obj: FabricWorkspace) -> dict:
     # https://learn.microsoft.com/en-us/rest/api/fabric/core/connections/list-connections
     connections_url = f"{constants.FABRIC_API_ROOT_URL}/v1/connections"
 
-    response = fabric_workspace_obj.endpoint.invoke(method="GET", url=connections_url)
-    connections_list = response.get("body", {}).get("value", [])
-
     connections_dict = {}
-    for connection in connections_list:
-        connection_id = connection.get("id")
-        if connection_id:
-            connections_dict[connection_id] = {
-                "id": connection_id,
-                "connectivityType": connection.get("connectivityType"),
-                "connectionDetails": connection.get("connectionDetails", {}),
-            }
+    for response in iter_response_pages(fabric_workspace_obj.endpoint, connections_url):
+        for connection in response["body"].get("value", []):
+            connection_id = connection.get("id")
+            if connection_id:
+                connections_dict[connection_id] = {
+                    "id": connection_id,
+                    "connectivityType": connection.get("connectivityType"),
+                    "connectionDetails": connection.get("connectionDetails", {}),
+                }
 
     return connections_dict
 
