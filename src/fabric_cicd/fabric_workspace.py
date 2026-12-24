@@ -34,6 +34,9 @@ from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
 
+_DeployedItems = dict[str, dict[str, Item]]
+_WorkspaceItems = dict[str, dict[str, dict[str, str]]]
+
 
 class FabricWorkspace:
     """A class to manage and publish workspace items to the Fabric API."""
@@ -151,7 +154,8 @@ class FabricWorkspace:
         self.repository_folders = {}
         self.repository_items = {}
         self.deployed_folders = {}
-        self.deployed_items = {}
+        self._item_inventory: tuple[_DeployedItems, _WorkspaceItems] = ({}, {})
+        self._item_inventory_lock = threading.Lock()
         self.contains_param_item_vars = False
         self.bulk_publish_enabled = False
 
@@ -543,14 +547,39 @@ class FabricWorkspace:
 
         return False
 
+    @property
+    def deployed_items(self) -> _DeployedItems:
+        """Return the deployed item inventory."""
+        return self._item_inventory[0]
+
+    @deployed_items.setter
+    def deployed_items(self, items: _DeployedItems) -> None:
+        with self._item_inventory_lock:
+            self._item_inventory = (items, self._item_inventory[1])
+
+    @property
+    def workspace_items(self) -> _WorkspaceItems:
+        """Return deployed item attributes for parameterization."""
+        return self._item_inventory[1]
+
+    @workspace_items.setter
+    def workspace_items(self, items: _WorkspaceItems) -> None:
+        with self._item_inventory_lock:
+            self._item_inventory = (self._item_inventory[0], items)
+
     def _refresh_deployed_items(self) -> None:
-        """Refreshes the deployed_items dictionary by querying the Fabric workspace items API."""
+        """Publish both inventories together after all item metadata has been collected."""
+        with self._item_inventory_lock:
+            self._item_inventory = self._build_item_inventory()
+
+    def _build_item_inventory(self) -> tuple[_DeployedItems, _WorkspaceItems]:
+        """Build a new inventory without modifying the snapshot that workers are using."""
         # Get all items in workspace
         # https://learn.microsoft.com/en-us/rest/api/fabric/core/items/get-item
         response = self.endpoint.invoke(method="GET", url=f"{self.base_api_url}/items")
 
-        self.deployed_items = {}
-        self.workspace_items = {}
+        deployed_items: _DeployedItems = {}
+        workspace_items: _WorkspaceItems = {}
 
         for item in response["body"]["value"]:
             item_type = item["type"]
@@ -562,13 +591,6 @@ class FabricWorkspace:
             sql_endpoint_id = ""
             query_service_uri = ""
             sql_endpoint_fqdn = ""
-
-            # Add an empty dictionary if the item type hasn't been added yet
-            if item_type not in self.deployed_items:
-                self.deployed_items[item_type] = {}
-
-            if item_type not in self.workspace_items:
-                self.workspace_items[item_type] = {}
 
             # Only collect attribute values when parameterization with dynamic replacement variables is in use
             if self.contains_param_item_vars:
@@ -596,7 +618,7 @@ class FabricWorkspace:
                     )
 
             # Add item details to the deployed_items dictionary
-            self.deployed_items[item_type][item_name] = Item(
+            deployed_items.setdefault(item_type, {})[item_name] = Item(
                 type=item_type,
                 name=item_name,
                 description=item_description,
@@ -605,13 +627,15 @@ class FabricWorkspace:
             )
 
             # Add item details to the workspace_items dictionary required for parameterization (public-facing attributes)
-            self.workspace_items[item_type][item_name] = {
+            workspace_items.setdefault(item_type, {})[item_name] = {
                 "id": item_guid,
                 "sqlendpoint": sql_endpoint,
                 "sqlendpointfqdn": sql_endpoint_fqdn,
                 "sqlendpointid": sql_endpoint_id,
                 "queryserviceuri": query_service_uri,
             }
+
+        return deployed_items, workspace_items
 
     def _replace_logical_ids(self, raw_file: str) -> str:
         """
@@ -932,7 +956,7 @@ class FabricWorkspace:
                         # If move is the only operation, use the move response
                         api_response = move_response
                 logger.debug(
-                    f"Moved {item_guid} from folder_id {self.deployed_items[item_type][item_name].folder_id} to folder_id {item.folder_id}"
+                    f"Moved {item_guid} from folder_id {deployed_item.folder_id} to folder_id {item.folder_id}"
                 )
 
         # Store response if responses are being tracked

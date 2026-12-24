@@ -5,7 +5,9 @@ import base64
 import json
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,6 +17,7 @@ from fixtures.credentials import DummyTokenCredential
 from fabric_cicd import configure_fabric_fqdn
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
+from fabric_cicd._parameter._utils import extract_replace_value
 from fabric_cicd.fabric_workspace import FabricWorkspace, constants
 
 
@@ -2133,6 +2136,49 @@ def test_dynamic_find_value_does_not_trigger_attribute_collection(temp_workspace
 
         assert workspace.workspace_items["Lakehouse"]["TestLH"]["sqlendpoint"] == ""
         assert workspace.workspace_items["Lakehouse"]["TestLH"]["sqlendpointid"] == ""
+
+
+def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    items = [
+        {"type": "Lakehouse", "displayName": "TestLH", "description": "", "id": "lakehouse-id"},
+        {"type": "Notebook", "displayName": "TestNB", "description": "", "id": "notebook-id"},
+    ]
+    mock_endpoint.invoke.return_value = {"body": {"value": items}}
+    mock_endpoint.invoke.side_effect = None
+
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace._refresh_deployed_items()
+    workspace.contains_param_item_vars = True
+    items.append({"type": "Notebook", "displayName": "NewNB", "description": "", "id": "new-notebook-id"})
+    collecting_attributes = Event()
+    finish_refresh = Event()
+
+    def get_item_attribute(*_args, **_kwargs):
+        collecting_attributes.set()
+        assert finish_refresh.wait(timeout=10)
+        return "endpoint"
+
+    with (
+        patch.object(workspace, "_get_item_attribute", side_effect=get_item_attribute),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        refresh = executor.submit(workspace._refresh_deployed_items)
+        try:
+            assert collecting_attributes.wait(timeout=5)
+            assert workspace.deployed_items["Notebook"]["TestNB"].guid == "notebook-id"
+            resolve = executor.submit(extract_replace_value, workspace, "$items.Notebook.TestNB.$id")
+            assert resolve.result(timeout=5) == "notebook-id"
+        finally:
+            finish_refresh.set()
+        refresh.result(timeout=5)
+
+    assert workspace.deployed_items["Notebook"]["NewNB"].guid == "new-notebook-id"
+    assert extract_replace_value(workspace, "$items.Notebook.NewNB.$id") == "new-notebook-id"
 
 
 def test_refresh_deployed_items_tolerates_missing_sqlendpoint(temp_workspace_dir, valid_workspace_id, caplog):

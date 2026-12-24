@@ -595,6 +595,19 @@ class TestParameterUtilities:
         with pytest.raises(ParsingError, match=re.escape(expected_message)):
             _extract_item_attribute(mock_workspace, "$items.Notebook.Example.$id")
 
+    @pytest.mark.parametrize("initial_items", [{}, {"Lakehouse": {"Test_Lakehouse": {"sqlendpoint": ""}}}])
+    def test_extract_item_attribute_refreshes_missing_value(self, mock_workspace, initial_items):
+        mock_workspace.workspace_items = initial_items
+
+        def refresh():
+            mock_workspace.workspace_items = {"Lakehouse": {"Test_Lakehouse": {"sqlendpoint": "new-endpoint"}}}
+
+        mock_workspace._refresh_deployed_items.side_effect = refresh
+        variable = "$items.Lakehouse.Test_Lakehouse.$sqlendpoint"
+        assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
+        assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
+        mock_workspace._refresh_deployed_items.assert_called_once()
+
     def test_extract_workspace_id_direct(self, mock_workspace):
         """Tests _extract_workspace_id with direct workspace ID variable."""
         # Test with $workspace.id - should return workspace_id directly
