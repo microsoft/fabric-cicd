@@ -2153,6 +2153,7 @@ def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_
             token_credential=DummyTokenCredential(),
         )
     workspace._refresh_deployed_items()
+    original_inventory = workspace._get_item_inventory()
     workspace.contains_param_item_vars = True
     items.append({"type": "Notebook", "displayName": "NewNB", "description": "", "id": "new-notebook-id"})
     collecting_attributes = Event()
@@ -2173,28 +2174,14 @@ def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_
             assert workspace.deployed_items["Notebook"]["TestNB"].guid == "notebook-id"
             resolve = executor.submit(extract_replace_value, workspace, "$items.Notebook.TestNB.$id")
             assert resolve.result(timeout=5) == "notebook-id"
+            assert workspace._get_item_inventory() is original_inventory
         finally:
             finish_refresh.set()
         refresh.result(timeout=5)
 
-    assert workspace.deployed_items["Notebook"]["NewNB"].guid == "new-notebook-id"
+    deployed_items, workspace_items = workspace._get_item_inventory()
+    assert deployed_items["Notebook"]["NewNB"].guid == workspace_items["Notebook"]["NewNB"]["id"] == "new-notebook-id"
     assert extract_replace_value(workspace, "$items.Notebook.NewNB.$id") == "new-notebook-id"
-
-
-def test_item_inventory_pair_replacement_is_atomic(temp_workspace_dir, valid_workspace_id, mock_endpoint):
-    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
-        workspace = FabricWorkspace(
-            workspace_id=valid_workspace_id,
-            repository_directory=str(temp_workspace_dir),
-            token_credential=DummyTokenCredential(),
-        )
-
-    deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
-    workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
-
-    workspace.set_item_inventory(deployed_items, workspace_items)
-
-    assert workspace.get_item_inventory() == (deployed_items, workspace_items)
 
 
 def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
@@ -2209,9 +2196,9 @@ def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
             token_credential=DummyTokenCredential(),
         )
 
-    deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
-    workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
-    workspace.set_item_inventory(deployed_items, workspace_items)
+    workspace.deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
+    workspace.workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
+    original_inventory = workspace._get_item_inventory()
 
     with (
         patch.object(workspace, "_build_item_inventory", side_effect=RuntimeError("refresh failed")),
@@ -2219,7 +2206,7 @@ def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
     ):
         workspace._refresh_deployed_items()
 
-    assert workspace.get_item_inventory() == (deployed_items, workspace_items)
+    assert workspace._get_item_inventory() is original_inventory
 
     replacement = (
         {"Notebook": {"B": Item("Notebook", "B", "", "b-guid")}},
@@ -2228,7 +2215,7 @@ def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
     with patch.object(workspace, "_build_item_inventory", return_value=replacement):
         workspace._refresh_deployed_items()
 
-    assert workspace.get_item_inventory() == replacement
+    assert workspace._get_item_inventory() == replacement
 
 
 def test_concurrent_refreshes_are_serialized(

@@ -149,6 +149,8 @@ class TestParameterUtilities:
                 "Source Dataflow": {"id": "source-dataflow-id"},
             }
         }
+        mock_ws.deployed_items = {}
+        mock_ws._get_item_inventory.side_effect = lambda: (mock_ws.deployed_items, mock_ws.workspace_items)
         # Mock _refresh_deployed_items to avoid API calls in all tests using this fixture
         mock_ws._refresh_deployed_items = MagicMock()
         return mock_ws

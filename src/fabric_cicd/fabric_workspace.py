@@ -566,19 +566,10 @@ class FabricWorkspace:
         with self._item_inventory_lock:
             self._item_inventory = (self._item_inventory[0], items)
 
-    def get_item_inventory(self) -> tuple[_DeployedItems, _WorkspaceItems]:
+    def _get_item_inventory(self) -> tuple[_DeployedItems, _WorkspaceItems]:
         """Return both item inventories from one synchronized snapshot."""
         with self._item_inventory_lock:
             return self._item_inventory
-
-    def set_item_inventory(
-        self,
-        deployed_items: _DeployedItems,
-        workspace_items: _WorkspaceItems,
-    ) -> None:
-        """Replace both item inventories with one synchronized assignment."""
-        with self._item_inventory_lock:
-            self._item_inventory = (deployed_items, workspace_items)
 
     def _refresh_deployed_items(self) -> None:
         """Publish both inventories together after all item metadata has been collected."""
