@@ -1,0 +1,8 @@
+kind: fixed
+body: Read every page of Fabric list API responses, so that items, folders, shortcuts, connections, workspaces, environments, and Spark pools after the first page are no longer treated as missing
+time: 2026-12-23T16:05:12+01:00
+custom:
+    Author: Zakariakhchiche
+    AuthorLink: https://github.com/Zakariakhchiche
+    Issue: "1246"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1246
