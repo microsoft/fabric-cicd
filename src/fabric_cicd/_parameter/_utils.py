@@ -536,13 +536,23 @@ def _extract_item_attribute(
             # Return None for non-existent item
             return None
 
-        # Reuse the last complete inventory. Refresh once on a miss, including
-        # attributes that may not have been provisioned at the previous refresh.
-        workspace_items = workspace_obj.workspace_items
+        # First attempt to reuse the last complete inventory. Refresh once on a miss, including
+        # attributes that may not have been provisioned at the previous refresh
+        inventory_getter = getattr(workspace_obj, "get_item_inventory", None)
+        inventory = inventory_getter() if callable(inventory_getter) else None
+        if isinstance(inventory, tuple) and len(inventory) == 2:
+            _deployed_items, workspace_items = inventory
+        else:
+            workspace_items = workspace_obj.workspace_items
+
         attr_value = workspace_items.get(item_type, {}).get(item_name, {}).get(attr_name)
         if not attr_value:
             workspace_obj._refresh_deployed_items()
-            workspace_items = workspace_obj.workspace_items
+            inventory = inventory_getter() if callable(inventory_getter) else None
+            if isinstance(inventory, tuple) and len(inventory) == 2:
+                _deployed_items, workspace_items = inventory
+            else:
+                workspace_items = workspace_obj.workspace_items
             if item_type not in workspace_items:
                 msg = f"Item type '{item_type}' is invalid or not found in deployed items"
                 error = ParsingError(msg, logger)

@@ -2181,6 +2181,63 @@ def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_
     assert extract_replace_value(workspace, "$items.Notebook.NewNB.$id") == "new-notebook-id"
 
 
+def test_item_inventory_pair_replacement_is_atomic(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+    deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
+    workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
+
+    workspace.set_item_inventory(deployed_items, workspace_items)
+
+    assert workspace.get_item_inventory() == (deployed_items, workspace_items)
+
+
+def test_concurrent_refreshes_are_serialized(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+    first_build_started = Event()
+    finish_first_build = Event()
+    second_build_started = Event()
+    build_count = 0
+
+    def build_inventory():
+        nonlocal build_count
+        build_count += 1
+        if build_count == 1:
+            first_build_started.set()
+            assert finish_first_build.wait(timeout=10)
+        else:
+            second_build_started.set()
+        return ({}, {})
+
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=build_inventory),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(workspace._refresh_deployed_items)
+        assert first_build_started.wait(timeout=5)
+
+        second = executor.submit(workspace._refresh_deployed_items)
+        assert not second_build_started.wait(timeout=0.1)
+
+        finish_first_build.set()
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    assert build_count == 2
+    assert second_build_started.is_set()
+
+
 def test_refresh_deployed_items_tolerates_missing_sqlendpoint(temp_workspace_dir, valid_workspace_id, caplog):
     """A newly provisioned lakehouse (e.g. Dataflow Gen2 staging lakehouse)
     with an unpopulated SQL endpoint must not fail the deployed-items refresh."""

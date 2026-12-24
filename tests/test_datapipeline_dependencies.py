@@ -88,55 +88,47 @@ def test_execute_pipeline_dependency_orders_publish(workspace):
 
 
 def test_nested_pipeline_dependencies_are_discovered_without_duplicates(workspace):
-    definition = pipeline(
-        {
-            "name": "For each file",
-            "type": "ForEach",
-            "typeProperties": {
-                "activities": [
-                    execute_pipeline(PIPELINE_B_ID),
-                    {
-                        "name": "Switch routing",
-                        "type": "Switch",
-                        "typeProperties": {
-                            "cases": [{"value": "yes", "activities": [execute_pipeline(PIPELINE_B_ID)]}]
-                        },
-                    },
-                ]
-            },
-        }
-    )
+    definition = pipeline({
+        "name": "For each file",
+        "type": "ForEach",
+        "typeProperties": {
+            "activities": [
+                execute_pipeline(PIPELINE_B_ID),
+                {
+                    "name": "Switch routing",
+                    "type": "Switch",
+                    "typeProperties": {"cases": [{"value": "yes", "activities": [execute_pipeline(PIPELINE_B_ID)]}]},
+                },
+            ]
+        },
+    })
     assert find_referenced_datapipelines(workspace, definition, "Repository") == ["B"]
 
 
 def test_nested_if_and_until_pipeline_dependencies(workspace):
-    definition = pipeline(
-        {
-            "name": "Conditional run",
-            "type": "IfCondition",
-            "typeProperties": {
-                "ifTrueActivities": [execute_pipeline(PIPELINE_B_ID)],
-                "ifFalseActivities": [
-                    {
-                        "name": "Wait until",
-                        "type": "Until",
-                        "typeProperties": {"activities": [execute_pipeline(PIPELINE_B_ID)]},
-                    }
-                ],
-            },
-        }
-    )
+    definition = pipeline({
+        "name": "Conditional run",
+        "type": "IfCondition",
+        "typeProperties": {
+            "ifTrueActivities": [execute_pipeline(PIPELINE_B_ID)],
+            "ifFalseActivities": [
+                {
+                    "name": "Wait until",
+                    "type": "Until",
+                    "typeProperties": {"activities": [execute_pipeline(PIPELINE_B_ID)]},
+                }
+            ],
+        },
+    })
     assert find_referenced_datapipelines(workspace, definition, "Repository") == ["B"]
 
 
 def test_invoke_pipeline_dependency_is_discovered(workspace):
-    definition = pipeline(
-        {
-            "name": "Invoke child pipeline",
-            "type": "InvokePipeline",
-            "typeProperties": {"pipelineId": PIPELINE_B_ID, "workspaceId": PIPELINE_A_ID},
-        }
-    )
+    definition = pipeline({
+        "name": "Invoke child pipeline",
+        "type": "InvokePipeline",
+        "typeProperties": {"pipelineId": PIPELINE_B_ID, "workspaceId": PIPELINE_A_ID},
+    })
     assert find_referenced_datapipelines(workspace, definition, "Repository") == ["B"]
 
 
@@ -212,30 +204,26 @@ def test_deployed_dependencies_are_resolved_for_unpublish_order(workspace):
 
 
 def test_nested_non_activity_object_does_not_create_dependency(workspace):
-    definition = pipeline(
-        {
-            "name": "Send audit payload",
-            "type": "WebActivity",
-            "typeProperties": {
-                "body": {
-                    "type": "ExecutePipeline",
-                    "typeProperties": {"pipeline": {"referenceName": PIPELINE_A_ID}},
-                }
-            },
-        }
-    )
+    definition = pipeline({
+        "name": "Send audit payload",
+        "type": "WebActivity",
+        "typeProperties": {
+            "body": {
+                "type": "ExecutePipeline",
+                "typeProperties": {"pipeline": {"referenceName": PIPELINE_A_ID}},
+            }
+        },
+    })
     assert find_referenced_datapipelines(workspace, definition, "Repository") == []
 
 
 def test_switch_default_activities_retain_real_dependencies(workspace):
-    definition = pipeline(
-        {
-            "name": "Switch routes",
-            "type": "Switch",
-            "typeProperties": {
-                "cases": [{"value": "special", "activities": [execute_pipeline(PIPELINE_B_ID)]}],
-                "defaultActivities": [execute_pipeline(PIPELINE_A_ID)],
-            },
-        }
-    )
+    definition = pipeline({
+        "name": "Switch routes",
+        "type": "Switch",
+        "typeProperties": {
+            "cases": [{"value": "special", "activities": [execute_pipeline(PIPELINE_B_ID)]}],
+            "defaultActivities": [execute_pipeline(PIPELINE_A_ID)],
+        },
+    })
     assert set(find_referenced_datapipelines(workspace, definition, "Repository")) == {"A", "B"}
