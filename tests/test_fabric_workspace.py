@@ -2234,6 +2234,7 @@ def test_concurrent_refreshes_are_serialized(
     first_build_started = Event()
     finish_first_build = Event()
     second_build_started = Event()
+    refresh_lock = _SignalingLock()
     build_count = 0
 
     def build_inventory():
@@ -2248,15 +2249,18 @@ def test_concurrent_refreshes_are_serialized(
 
     with (
         patch.object(workspace, "_build_item_inventory", side_effect=build_inventory),
+        patch.object(workspace, "_item_inventory_refresh_lock", refresh_lock),
         ThreadPoolExecutor(max_workers=2) as executor,
     ):
         first = executor.submit(workspace._refresh_deployed_items)
-        assert first_build_started.wait(timeout=5)
+        try:
+            assert first_build_started.wait(timeout=5)
+            second = executor.submit(workspace._refresh_deployed_items)
+            assert refresh_lock.waiting.wait(timeout=5), "Second refresh did not contend for the refresh lock"
+            assert not second_build_started.is_set()
+        finally:
+            finish_first_build.set()
 
-        second = executor.submit(workspace._refresh_deployed_items)
-        assert not second_build_started.wait(timeout=0.1)
-
-        finish_first_build.set()
         first.result(timeout=5)
         second.result(timeout=5)
 
