@@ -27,7 +27,7 @@ from fabric_cicd._common._exceptions import (
     ParameterFileError,
     ParsingError,
 )
-from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry
+from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd._common._validate_env_vars import (
@@ -228,8 +228,12 @@ class FabricWorkspace:
         if self._uses_workspace_api_root:
             workspaces = self._get_workspaces()
         else:
-            response = self.endpoint.invoke(method="GET", url=f"{self._api_root_url}/v1/workspaces")
-            workspaces = response["body"]["value"]
+            # Generator, so that no further pages are requested after a match
+            workspaces = (
+                workspace
+                for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces")
+                for workspace in response["body"]["value"]
+            )
         for workspace in workspaces:
             if workspace["displayName"] == workspace_name:
                 return workspace["id"]
@@ -248,19 +252,12 @@ class FabricWorkspace:
         with self._workspaces_cache_lock:
             if self._workspaces_cache is None:
                 # https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/list-workspaces
-                base_url = f"{self._general_api_root_url}/v1/workspaces?preferWorkspaceSpecificEndpoints=true"
-                request_url = base_url
-                workspaces = []
-
-                while request_url:
-                    response = self.endpoint.invoke(method="GET", url=request_url)
-                    workspaces.extend(response["body"]["value"])
-
-                    # Use the token (already URL-encoded) because continuationUri may omit the endpoint preference
-                    continuation_token = response["body"].get("continuationToken")
-                    request_url = f"{base_url}&continuationToken={continuation_token}" if continuation_token else None
-
-                self._workspaces_cache = workspaces
+                url = f"{self._general_api_root_url}/v1/workspaces?preferWorkspaceSpecificEndpoints=true"
+                self._workspaces_cache = [
+                    workspace
+                    for response in iter_response_pages(self.endpoint, url)
+                    for workspace in response["body"]["value"]
+                ]
 
             return self._workspaces_cache
 
@@ -288,14 +285,14 @@ class FabricWorkspace:
     def _lookup_item_attribute(self, workspace_id: str, item_type: str, item_name: str, attribute_name: str) -> str:
         """Lookup item attribute in the specified workspace based on item type and name."""
         api_root_url = self._get_workspace_api_root_url(workspace_id)
-        response = self.endpoint.invoke(method="GET", url=f"{api_root_url}/v1/workspaces/{workspace_id}/items")
-        for item in response["body"]["value"]:
-            if item["type"] == item_type and item["displayName"] == item_name:
-                item_guid = item["id"]
-                if attribute_name == "id":
-                    return item_guid
-                # For other attribute, use the item guid to get the attribute value
-                return self._get_item_attribute(workspace_id, item_type, item_guid, item_name, attribute_name)
+        for response in iter_response_pages(self.endpoint, f"{api_root_url}/v1/workspaces/{workspace_id}/items"):
+            for item in response["body"]["value"]:
+                if item["type"] == item_type and item["displayName"] == item_name:
+                    item_guid = item["id"]
+                    if attribute_name == "id":
+                        return item_guid
+                    # For other attribute, use the item guid to get the attribute value
+                    return self._get_item_attribute(workspace_id, item_type, item_guid, item_name, attribute_name)
 
         msg = f"Failed to look up item in workspace: {workspace_id}, item_type: {item_type}, item_name: {item_name}"
         raise InputError(msg, logger)
@@ -438,16 +435,14 @@ class FabricWorkspace:
         with self._workspace_pools_cache_lock:
             if self._workspace_pools_cache is None:
                 # https://learn.microsoft.com/en-us/rest/api/fabric/spark/custom-pools/list-workspace-custom-pools
-                response = self.endpoint.invoke(
-                    method="GET",
-                    url=f"{self.base_api_url}/spark/pools",
-                )
-
-                pools = response.get("body", {}).get("value") if isinstance(response, dict) else None
-                if not isinstance(pools, list):
-                    msg = f"Unexpected response from Spark pools API: expected 'body.value' to be a list. Response: {response}"
-                    raise InputError(msg, logger)
-                self._workspace_pools_cache = pools
+                all_pools = []
+                for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/spark/pools"):
+                    pools = response.get("body", {}).get("value") if isinstance(response, dict) else None
+                    if not isinstance(pools, list):
+                        msg = f"Unexpected response from Spark pools API: expected 'body.value' to be a list. Response: {response}"
+                        raise InputError(msg, logger)
+                    all_pools.extend(pools)
+                self._workspace_pools_cache = all_pools
 
             return self._workspace_pools_cache
 
@@ -612,12 +607,16 @@ class FabricWorkspace:
         """Refreshes the deployed_items dictionary by querying the Fabric workspace items API."""
         # Get all items in workspace
         # https://learn.microsoft.com/en-us/rest/api/fabric/core/items/get-item
-        response = self.endpoint.invoke(method="GET", url=f"{self.base_api_url}/items")
+        items = [
+            item
+            for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/items")
+            for item in response["body"]["value"]
+        ]
 
         self.deployed_items = {}
         self.workspace_items = {}
 
-        for item in response["body"]["value"]:
+        for item in items:
             item_type = item["type"]
             item_description = item["description"]
             item_name = item["displayName"]
@@ -1184,18 +1183,12 @@ class FabricWorkspace:
 
         """
         self.deployed_folders = {}
-        request_url = f"{self.base_api_url}/folders"
         folders = []
 
-        while request_url:
-            # https://learn.microsoft.com/en-us/rest/api/fabric/core/folders/list-folders
-            response = self.endpoint.invoke(method="GET", url=request_url)
-
+        # https://learn.microsoft.com/en-us/rest/api/fabric/core/folders/list-folders
+        for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/folders"):
             # Handle cases where the response body is empty
-            folder_response = response["body"].get("value", [])
-            folders.extend(folder for folder in folder_response)
-
-            request_url = response["header"].get("continuationUri", None)
+            folders.extend(response["body"].get("value", []))
 
         # Create a lookup table for folders by their ID
         folder_lookup = {folder["id"]: folder for folder in folders}

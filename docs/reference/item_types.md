@@ -218,6 +218,7 @@
     - Embedded items within the same workspace are automatically re-pointed to the new item in the target workspace.
 - **Capacity:** Org Apps can be deployed to [Power BI Pro workspaces without assigned capacity](https://learn.microsoft.com/en-us/power-bi/explore-reports/org-app-items#workspace-type-set-to-pro-fabric-trial-or-capacity). All item types in `item_type_in_scope` must support deployment without capacity; including a capacity-dependent type such as `Notebook` still requires assigned capacity and will fail deployment.
 - Include `OrgAppAudience` in `item_type_in_scope` to deploy the app's audiences.
+- **Permissions:** When deploying Org Apps or Org App Audiences with a service principal, grant it the **Member or Admin** role on the workspace containing the reports and on any separate workspace containing their underlying semantic models. Contributor is insufficient, even with item-level Reshare permissions, because deployment needs to list permissions on included content. Insufficient permissions can cause `UpdateDependencyFailure`, with the affected report or semantic-model names listed in the error.
 
 ## Org App Audience
 
