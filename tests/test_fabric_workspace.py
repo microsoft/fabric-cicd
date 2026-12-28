@@ -2140,6 +2140,7 @@ def test_dynamic_find_value_does_not_trigger_attribute_collection(temp_workspace
 
 
 def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify item references use the previous complete snapshot until the refresh finishes."""
     items = [
         {"type": "Lakehouse", "displayName": "TestLH", "description": "", "id": "lakehouse-id"},
         {"type": "Notebook", "displayName": "TestNB", "description": "", "id": "notebook-id"},
@@ -2161,6 +2162,7 @@ def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_
     finish_refresh = Event()
 
     def get_item_attribute(*_args, **_kwargs):
+        """Pause metadata collection so the test can read the previous snapshot."""
         collecting_attributes.set()
         assert finish_refresh.wait(timeout=10)
         return "endpoint"
@@ -2190,6 +2192,7 @@ def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
     valid_workspace_id,
     mock_endpoint,
 ):
+    """Verify a failed refresh leaves the snapshot intact and releases the refresh lock."""
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id=valid_workspace_id,
@@ -2224,6 +2227,7 @@ def test_concurrent_refreshes_are_serialized(
     valid_workspace_id,
     mock_endpoint,
 ):
+    """Verify a second refresh cannot start building while the first holds the refresh lock."""
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id=valid_workspace_id,
@@ -2238,6 +2242,7 @@ def test_concurrent_refreshes_are_serialized(
     build_count = 0
 
     def build_inventory():
+        """Hold the first build open and record when the second build starts."""
         nonlocal build_count
         build_count += 1
         if build_count == 1:
@@ -2272,20 +2277,24 @@ class _SignalingLock:
     """Lock that signals when a caller has to wait for it."""
 
     def __init__(self):
+        """Initialize the lock and its contention event."""
         self._lock = Lock()
         self.waiting = Event()
 
     def __enter__(self):
+        """Acquire the lock, signaling if another caller already holds it."""
         if not self._lock.acquire(blocking=False):
             self.waiting.set()
             self._lock.acquire()
         return self
 
     def __exit__(self, *_args):
+        """Release the lock when leaving the context."""
         self._lock.release()
 
 
 def test_concurrent_attribute_misses_share_one_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify concurrent misses reuse the first refresh when it supplies the missing value."""
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id=valid_workspace_id,
@@ -2301,6 +2310,7 @@ def test_concurrent_attribute_misses_share_one_refresh(temp_workspace_dir, valid
     finish_build = Event()
 
     def build_inventory():
+        """Pause the build so the second lookup can contend for the refresh lock."""
         build_started.set()
         assert finish_build.wait(timeout=10)
         return refreshed_inventory
@@ -2326,6 +2336,7 @@ def test_concurrent_attribute_misses_share_one_refresh(temp_workspace_dir, valid
 
 
 def test_attribute_miss_rebuilds_when_value_is_still_absent(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify an empty attribute triggers a rebuild before the lookup reports it missing."""
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
         workspace = FabricWorkspace(
             workspace_id=valid_workspace_id,

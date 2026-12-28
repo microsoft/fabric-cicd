@@ -560,6 +560,7 @@ class FabricWorkspace:
 
     @deployed_items.setter
     def deployed_items(self, items: _DeployedItems) -> None:
+        """Set the deployed item inventory without changing the workspace item attributes."""
         with self._item_inventory_lock:
             self._item_inventory = (items, self._item_inventory[1])
 
@@ -570,6 +571,7 @@ class FabricWorkspace:
 
     @workspace_items.setter
     def workspace_items(self, items: _WorkspaceItems) -> None:
+        """Set the workspace item attributes without changing the deployed item inventory."""
         with self._item_inventory_lock:
             self._item_inventory = (self._item_inventory[0], items)
 

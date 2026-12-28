@@ -538,7 +538,7 @@ def _extract_item_attribute(
             return None
 
         # Reuse the last complete inventory. On a miss, including an attribute that was not yet
-        # provisioned at the previous refresh, refresh unless a concurrent refresh already found it.
+        # provisioned at the previous refresh, refresh unless a concurrent refresh already found it
         _, workspace_items = workspace_obj._get_item_inventory()
         attr_value = _find_workspace_item_attribute(workspace_items, item_type, item_name, attr_name)
         if attr_value is None:
