@@ -1,0 +1,8 @@
+kind: docs
+body: Document Member or Admin role requirements for deploying Org Apps and audiences with a service principal
+time: 2026-12-24T15:18:04.9487077+02:00
+custom:
+    Author: shirasassoon
+    AuthorLink: https://github.com/shirasassoon
+    Issue: "1243"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1243
