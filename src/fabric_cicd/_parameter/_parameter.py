@@ -49,7 +49,7 @@ class Parameter:
         "spark_pool_replace_value": {"type", "name"},
         "key_value_replace": {
             "minimum": {"find_key", "replace_value"},
-            "maximum": {"find_key", "replace_value", "item_type", "item_name", "file_path", "match_policy"},
+            "maximum": {"find_key", "replace_value", "item_type", "item_name", "file_path"},
         },
         "gateway_binding": {
             "minimum": {"gateway_id", "dataset_name"},
@@ -780,10 +780,6 @@ class Parameter:
             if not is_valid:
                 return False, msg
 
-            is_valid, msg = self._validate_key_value_match_policy(param_dict)
-            if not is_valid:
-                return False, msg
-
         return True, constants.PARAMETER_MSGS["valid required values"].format(param_name)
 
     def _validate_key_value_find_key(self, param_dict: dict) -> tuple[bool, str]:
@@ -799,39 +795,14 @@ class Parameter:
             return False, constants.PARAMETER_MSGS["invalid key_value_replace find_key"].format(find_key)
 
         try:
-            from jsonpath_ng import Root
-
             # jsonpath_ng.ext.parse supports extended JSONPath (dot/bracket)
             from jsonpath_ng.ext import parse
 
-            expression = parse(find_key)
+            parse(find_key)
         except Exception as e:
             return False, f"Invalid JSONPath expression '{find_key}': {e}"
 
-        if isinstance(expression, Root):
-            return False, f"Invalid JSONPath expression '{find_key}': the document root cannot be replaced"
-
         return True, "Valid JSONPath"
-
-    def _validate_key_value_match_policy(self, param_dict: dict) -> tuple[bool, str]:
-        """Validate the optional `match_policy` for key_value_replace ('strict' or 'lenient')."""
-        if "match_policy" not in param_dict:
-            return True, "No match_policy"
-
-        match_policy = param_dict.get("match_policy")
-        if not isinstance(match_policy, str) or match_policy.lower() not in constants.KEY_VALUE_MATCH_POLICIES:
-            return False, constants.PARAMETER_MSGS["invalid match_policy"].format(
-                match_policy, ", ".join(constants.KEY_VALUE_MATCH_POLICIES)
-            )
-
-        if match_policy.lower() == "strict" and not any(
-            param_dict.get(key) for key in ("item_type", "item_name", "file_path")
-        ):
-            logger.warning(
-                constants.PARAMETER_MSGS["strict match_policy without filters"].format(param_dict.get("find_key"))
-            )
-
-        return True, "Valid match_policy"
 
     def _validate_find_regex(self, param_name: str, param_dict: dict) -> tuple[bool, str]:
         """Validate the find_value is a valid regex if is_regex is set to true."""

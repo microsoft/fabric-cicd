@@ -104,12 +104,12 @@ Use `key_value_replace` to replace values by key or path, such as a notebook ID 
 
 | File format | `find_key` syntax |
 | --- | --- |
-| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression. Files are detected by content, so nonstandard extensions such as `.schedules` also work. JSONPath must target a value within the document, not the entire document; paths that match the whole document are rejected. |
+| JSON or YAML | A valid [JSONPath](https://jsonpath.com/) expression targeting a value within the document. JSON files are detected by content, so nonstandard extensions such as `.schedules` also work. |
 | TMDL (`.tmdl`) | A TMDL path that targets a Semantic Model parameter or data source property by name. See [TMDL paths](#tmdl-paths). |
 
 **Set the replacement and scope.** Specify a `replace_value` for each environment where the rule should run (for example, `PPE` and `PROD`). Use `item_type`, `item_name`, or `file_path` to narrow where it applies. Replacement values support the same dynamic variables as `find_replace`, including `$items` and `$workspace`. See [Dynamic Replacement](#dynamic-replacement) for supported variables and attributes.
 
-**Match handling:** Choose lenient (default) or strict. See [`match_policy`](#match_policy) for how each handles matches.
+**Match handling:** A rule replaces all matching values in applicable files. If `find_key` doesn't match anything, the rule makes no changes.
 
 ```yaml
 key_value_replace:
@@ -122,8 +122,6 @@ key_value_replace:
       item_type: <item-type-filter-value>
       item_name: <item-name-filter-value>
       file_path: <file-path-filter-value>
-      # Optional field: "lenient" (default) or "strict"
-      match_policy: <match-policy-value>
 ```
 
 Example with `$items` notation:
@@ -294,6 +292,8 @@ The `find_replace` and `key_value_replace` parameters support fabric-cicd define
 !!! note "Bulk Publish Note"
 
     Dynamic replacement variables (`$workspace`, `$items`) are supported in [bulk publish](optional_feature.md#bulk-publish) mode. Current-workspace `$items.*` references are published in dependency-ordered batches so referenced items are available before their dependents. However, a current-workspace `$items.*` `replace_value` without an `item_type`, `item_name`, or `file_path` filter causes a fallback to standard publishing because its dependency scope cannot be determined. `$workspace.*` and cross-workspace item variables do not create in-batch dependencies.
+
+    If an applicable rule references a current-workspace item through `$items`, include that item in the deployment or deploy it to the target workspace first. Bulk publishing checks these references using the rule's filters, so a missing item can block deployment even when nothing would be replaced.
 
 Additional notes:
 
@@ -471,37 +471,6 @@ find_replace:
 - When the `is_regex` field is set to the **string** value `"true"` or `"True"` (case-insensitive), regex pattern matching is enabled.
 - When regex pattern matching is enabled, the `find_value` is interpreted as a regex pattern rather than a literal string.
 - **`is_regex` cannot be combined with dynamic replacement variables** (e.g., `$workspace.*`) in `find_value`. Dynamic replacement variables resolve to plain strings at runtime, making regex matching redundant. Use one feature or the other.
-
-### Match Policy
-
-#### `match_policy`
-
-Applies only to `key_value_replace` entries, with both JSONPath and TMDL `find_key` values. Policy names are case-insensitive.
-
-| Policy | No matches | One match | Multiple matches |
-| --- | --- | --- | --- |
-| `lenient` (default) | Log at debug level; leave the item unchanged | Replace the match | Log a warning listing the matching files; replace all matches |
-| `strict` | Raise an error; make no replacement | Replace the match | Raise an error listing the matching files; make no replacement |
-
-!!! note "Validation details"
-
-    - **Counts:** Matches are counted per item across applicable files that match the rule’s filters and `find_key` format (JSON/YAML for JSONPath; `.tmdl` for TMDL). Matches are counted in the item's source files, before item-specific preprocessing (for example, Report `byPath` conversion) and before earlier rules run, so a rule that relies on preprocessing or on another rule's output is counted against the original content. For example, when a Report's `definition.pbir` uses `datasetReference.byPath`, fabric-cicd converts it to `byConnection` before replacement, so a strict rule targeting the generated `byConnection` keys finds 0 matches; a lenient rule still applies. fabric-cicd already sets the semantic model ID for `byPath` Reports, so such a rule is usually unnecessary. Rules without a value for the current environment and items without applicable files are skipped.
-    - **Strict failures:** The check runs before the item's files are parameterized and published. The error identifies the rule, `find_key`, and item. The failing item is not published; previously published items are not rolled back.
-    - **Scope:** Use `item_name` or `file_path` to limit which items strict validation covers. Without filters, each applicable item must have exactly one match, and validation logs a warning.
-    - **Lakehouses:** Definition files and shortcut metadata are checked separately. The definition check runs when the Lakehouse is published (in standard publishing it excludes the root `shortcuts.metadata.json`; in bulk publishing it includes it), and `shortcuts.metadata.json` is checked again on its own just before shortcuts are published. A strict rule that applies to both must match exactly once in each check.
-    - **Eventstreams:** With Eventstream source pausing enabled, a strict failure occurs after the item's sources are paused; they are resumed as for any other publish failure.
-    - **Bulk publishing:** Dependency planning can reject a missing `$items` target based on filters even if `find_key` has no matches. At replacement time, a rule with no matches does not resolve its replacement value.
-
-```yaml
-key_value_replace:
-    - find_key: expression.ServerName
-      replace_value:
-          PPE: "ppe-server.database.windows.net"
-          PROD: "prod-server.database.windows.net"
-      item_type: "SemanticModel"
-      item_name: "Sales Model"
-      match_policy: "strict"
-```
 
 ### Supported File Filters
 
@@ -1411,28 +1380,24 @@ key_value_replace:
           PROD: "prod-server.database.windows.net"
       item_type: "SemanticModel"
       item_name: "Sales Model"
-      match_policy: "strict"
     - find_key: expression.'Database Name'
       replace_value:
           PPE: "SalesPPE"
           PROD: "SalesPROD"
       item_type: "SemanticModel"
       item_name: "Sales Model"
-      match_policy: "strict"
     - find_key: "dataSource.Sales.connectionDetails.address.server"
       replace_value:
           PPE: "ppe-server.database.windows.net"
           PROD: "prod-server.database.windows.net"
       item_type: "SemanticModel"
       item_name: "Sales Model"
-      match_policy: "strict"
     - find_key: "dataSource.Sales.connectionDetails.address.database"
       replace_value:
           PPE: "SalesPPE"
           PROD: "SalesPROD"
       item_type: "SemanticModel"
       item_name: "Sales Model"
-      match_policy: "strict"
 ```
 
 <span class="md-h4-nonanchor">expressions.tmdl (before)</span>
@@ -1478,8 +1443,6 @@ dataSource Sales
 			server: prod-server.database.windows.net
 			database: SalesPROD
 ```
-
-With `match_policy: "strict"`, the deployment fails before the Semantic Model is published if a parameter or data-source property is missing or defined more than once in the item. See [`match_policy`](#match_policy).
 
 ### Reports
 

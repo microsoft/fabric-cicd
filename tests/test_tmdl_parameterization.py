@@ -13,10 +13,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fixtures.credentials import DummyTokenCredential
 
-from fabric_cicd._common._exceptions import ParameterFileError, PublishError
+from fabric_cicd._common._exceptions import ParameterFileError
 from fabric_cicd._items._semanticmodel import SemanticModelPublisher
 from fabric_cicd._parameter._tmdl import parse_tmdl_find_key, replace_key_value_tmdl
-from fabric_cicd._parameter._utils import check_key_value_match_policy
 from fabric_cicd.fabric_workspace import FabricWorkspace
 
 
@@ -142,10 +141,6 @@ def _semantic_model_workspace(patched_fabric_workspace, temp_workspace_dir, vali
     )
 
 
-def _parameterizable_files(item):
-    return [file for file in item.item_files if file.type == "text" and file.name != ".platform"]
-
-
 class TestReplaceKeyValueTmdl:
     """Tests for TMDL find_key parsing and replacement."""
 
@@ -238,10 +233,6 @@ class TestReplaceKeyValueTmdl:
             ("expression.RowLimit", "#prod", "\t\t100 meta", '\t\t"#prod" meta'),
             ("expression.RowLimit", "#date(2025, 1, 1) junk", "\t\t100 meta", '\t\t"#date(2025, 1, 1) junk" meta'),
             ("expression.RowLimit", "#duration(1, 0, 0, 0)", "\t\t100 meta", "\t\t#duration(1, 0, 0, 0) meta"),
-            ("expression.RowLimit", "#infinity", "\t\t100 meta", "\t\t#infinity meta"),
-            ("expression.RowLimit", float("inf"), "\t\t100 meta", "\t\t#infinity meta"),
-            ("expression.RowLimit", float("-inf"), "\t\t100 meta", "\t\t-#infinity meta"),
-            ("expression.RowLimit", float("nan"), "\t\t100 meta", "\t\t#nan meta"),
         ],
     )
     def test_value_formatting_by_type(self, tmdl_workspace, find_key, value, old, new):
@@ -321,10 +312,6 @@ class TestReplaceKeyValueTmdl:
         content = f"dataSource Src\n\tconnectionString: {current}\n"
         with pytest.raises(ValueError, match="cannot contain line breaks"):
             self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
-        assert self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content, count_only=True) == (
-            content,
-            1,
-        )
 
     def test_declarations_inside_fenced_bodies_are_ignored(self, tmdl_workspace):
         content = (
@@ -499,13 +486,20 @@ class TestReplaceKeyValueTmdl:
         result, count = replace_key_value_tmdl(tmdl_workspace, param_dict, TMDL_EXPRESSIONS)
         assert (result, count) == (TMDL_EXPRESSIONS, 0)
 
-    def test_count_only_does_not_modify_or_resolve(self, tmdl_workspace):
-        with mock.patch("fabric_cicd._parameter._utils.extract_replace_value") as mock_extract:
-            result, count = self._replace(
-                tmdl_workspace, "expression.Server", "$items.Lakehouse.Sales.$id", TMDL_EXPRESSIONS, count_only=True
-            )
-        mock_extract.assert_not_called()
-        assert (result, count) == (TMDL_EXPRESSIONS, 1)
+    def test_replace_range_start_datetime_literal(self, tmdl_workspace):
+        content = (
+            'expression RangeStart = #datetime(2020, 1, 1, 0, 0, 0) meta [IsParameterQuery=true, Type="DateTime"]\n'
+        )
+        new_value = "#datetime(2025, 6, 30, 0, 0, 0)"
+        assert self._replace(tmdl_workspace, "expression.RangeStart", new_value, content) == (
+            content.replace("#datetime(2020, 1, 1, 0, 0, 0)", new_value),
+            1,
+        )
+
+    @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+    def test_unquoted_m_expression_rejects_non_finite_numbers(self, tmdl_workspace, value):
+        with pytest.raises(ValueError, match="Non-finite numbers"):
+            self._replace(tmdl_workspace, "expression.RowLimit", value, TMDL_EXPRESSIONS)
 
     def test_unmatched_tmdl_rule_does_not_resolve_items(self, tmdl_workspace):
         with mock.patch(
@@ -566,19 +560,17 @@ class TestReplaceKeyValueTmdl:
         key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.connectionDetails.{property_path}"
         value = new_line.split(": ", 1)[1]
 
-        assert self._replace(tmdl_workspace, key, value, content, count_only=True) == (content, 1)
         assert self._replace(tmdl_workspace, key, value, content) == (content.replace(old_line, new_line), 1)
 
-    @pytest.mark.parametrize("count_only", [False, True])
     @pytest.mark.parametrize(
         "property_path", ["connectionDetails.authentication", "connectionDetails.query", "credential.kind"]
     )
     def test_exported_embedded_json_members_are_unsupported(
-        self, tmdl_workspace, structured_datasource_tmdl, property_path, count_only
+        self, tmdl_workspace, structured_datasource_tmdl, property_path
     ):
         key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.{property_path}"
         with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
-            self._replace(tmdl_workspace, key, "replacement", structured_datasource_tmdl, count_only=count_only)
+            self._replace(tmdl_workspace, key, "replacement", structured_datasource_tmdl)
 
     @pytest.mark.parametrize("property_path", ["connectionDetails.protocol", "connectionDetails.address.server"])
     def test_absent_tmdl_property_is_not_an_unsupported_json_path(
@@ -628,8 +620,11 @@ class TestReplaceKeyValueTmdl:
         assert len(self._changed_lines(content, result)) == 1
 
 
-def test_tmdl_parameterization_end_to_end(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id):
-    """TMDL and JSON key_value_replace rules apply to their matching Semantic Model files."""
+@pytest.mark.parametrize("bulk", [False, True], ids=["standard", "bulk"])
+def test_tmdl_parameterization_end_to_end(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint, bulk
+):
+    """Definition payloads include TMDL, JSON, and YAML replacements in both publish modes."""
     parameter_content = """
 key_value_replace:
     - find_key: expression.'Database Name'
@@ -637,264 +632,47 @@ key_value_replace:
         PROD: prod_db
       item_type: SemanticModel
       item_name: Sales
-      match_policy: strict
+    - find_key: expression.Missing
+      replace_value:
+        PROD: unused
+      item_name: Sales
     - find_key: $.compatibilityLevel
       replace_value:
         PROD: 1600
       item_name: Sales
+    - find_key: $.environment
+      replace_value:
+        PROD: production
+      item_name: Sales
 """
+    unchanged_table = 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n'
     _create_semantic_model(
         temp_workspace_dir,
         "Sales",
         {
             "definition/expressions.tmdl": TMDL_EXPRESSIONS,
-            "definition/tables/Sales.tmdl": 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n',
+            "definition/tables/Sales.tmdl": unchanged_table,
             "definition.pbism": '{"version": "4.0", "compatibilityLevel": 1550}',
+            "settings.yaml": "environment: development\n",
         },
     )
     workspace = _semantic_model_workspace(
         patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
     )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-    files = {file.name: file for file in item.item_files}
-
-    expressions_file = files["expressions.tmdl"]
-    expressions_result = workspace._replace_parameters(expressions_file, item)
-    assert expressions_result == expressions_file.contents.replace('"dev_db" meta', '"prod_db" meta')
-    assert expressions_result != expressions_file.contents
-
-    table_result = workspace._replace_parameters(files["Sales.tmdl"], item)
-    assert table_result == files["Sales.tmdl"].contents
-
-    pbism_result = workspace._replace_parameters(files["definition.pbism"], item)
-    assert json.loads(pbism_result)["compatibilityLevel"] == 1600
-
-
-def test_bulk_tmdl_parameterization(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id):
-    """Bulk item-part preparation applies TMDL replacement after strict match validation."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_type: SemanticModel
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    parts = workspace._prepare_bulk_item_parts(item, SemanticModelPublisher(workspace))
-
-    expression_part = next(part for part in parts if part["path"].endswith("expressions.tmdl"))
-    published_content = base64.b64decode(expression_part["payload"]).decode("utf-8")
-    assert published_content == TMDL_EXPRESSIONS.replace('"dev.sql" meta', '"prod.sql" meta')
-
-
-def test_bulk_tmdl_strict_failure_blocks_part_preparation(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
-):
-    """A strict TMDL match failure aborts bulk item-part preparation."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Missing
-      replace_value:
-        PROD: prod.sql
-      item_type: SemanticModel
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    with pytest.raises(ParameterFileError, match="found no match"):
-        workspace._prepare_bulk_item_parts(item, SemanticModelPublisher(workspace))
-
-
-@pytest.mark.parametrize(
-    ("expression_files", "expected_error"),
-    [
-        ({}, "found no match"),
-        ({"definition/expressions.tmdl": TMDL_EXPRESSIONS}, None),
-        (
-            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
-            "found 2 matches",
-        ),
-    ],
-)
-def test_strict_match_policy_across_tmdl_files(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, expression_files, expected_error
-):
-    """Strict match_policy counts TMDL matches across all applicable item files."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    files = {"definition/model.tmdl": "model Model\n\tculture: en-US\n", **expression_files}
-    _create_semantic_model(temp_workspace_dir, "Sales", files)
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    if expected_error is None:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-        return
-
-    with pytest.raises(ParameterFileError, match=expected_error) as exc_info:
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-    message = str(exc_info.value)
-    assert "expression.Server" in message
-    assert "SemanticModel 'Sales'" in message
-    if len(expression_files) == 2:
-        assert "expressions.tmdl (1)" in message
-        assert "more.tmdl (1)" in message
-
-
-@pytest.mark.parametrize(
-    ("expression_files", "expected_log", "log_level"),
-    [
-        ({}, "found no match", "DEBUG"),
-        (
-            {"definition/expressions.tmdl": TMDL_EXPRESSIONS, "definition/more.tmdl": TMDL_EXPRESSIONS},
-            "found 2 matches",
-            "WARNING",
-        ),
-    ],
-)
-def test_lenient_match_policy_logs_for_tmdl(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, caplog, expression_files, expected_log, log_level
-):
-    """Lenient match_policy logs missing or duplicate TMDL matches and continues."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-"""
-    files = {"definition/model.tmdl": "model Model\n", **expression_files}
-    _create_semantic_model(temp_workspace_dir, "Sales", files)
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    item = workspace.repository_items["SemanticModel"]["Sales"]
-
-    with caplog.at_level("DEBUG", logger="fabric_cicd._parameter._utils"):
-        check_key_value_match_policy(workspace, item, _parameterizable_files(item))
-    assert any(record.levelname == log_level and expected_log in record.getMessage() for record in caplog.records)
-
-    for file in _parameterizable_files(item):
-        if file.name != "model.tmdl":
-            assert '"prod.sql" meta' in workspace._replace_parameters(file, item)
-
-
-def test_strict_match_policy_ignores_items_outside_filters(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
-):
-    """Items outside a strict entry's filters are not counted."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Server
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    _create_semantic_model(temp_workspace_dir, "Finance", {"definition/model.tmdl": "model Model\n"})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    finance = workspace.repository_items["SemanticModel"]["Finance"]
-
-    check_key_value_match_policy(workspace, finance, _parameterizable_files(finance))
-
-
-def test_strict_match_policy_failure_blocks_standard_publish(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint
-):
-    """A strict TMDL match failure prevents the item definition from being sent to Fabric."""
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Missing
-      replace_value:
-        PROD: prod.sql
-      item_name: Sales
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    mock_endpoint.invoke.reset_mock()
-
-    with pytest.raises(ParameterFileError, match="found no match"):
+    if bulk:
+        item = workspace.repository_items["SemanticModel"]["Sales"]
+        parts = workspace._prepare_bulk_item_parts(item, SemanticModelPublisher(workspace))
+    else:
         workspace._publish_item(item_name="Sales", item_type="SemanticModel")
-    mock_endpoint.invoke.assert_not_called()
+        body = next(
+            call.kwargs["body"]
+            for call in mock_endpoint.invoke.call_args_list
+            if call.kwargs["method"] == "POST" and call.kwargs["url"].endswith("/items")
+        )
+        parts = body["definition"]["parts"]
 
-
-def test_strict_failure_skips_binding_for_deployed_model_but_binds_successful_model(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint
-):
-    parameter_content = """
-key_value_replace:
-    - find_key: expression.Missing
-      replace_value:
-        PROD: prod.sql
-      item_name: Rejected
-      match_policy: strict
-"""
-    _create_semantic_model(temp_workspace_dir, "Rejected", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    _create_semantic_model(temp_workspace_dir, "Accepted", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
-    workspace = _semantic_model_workspace(
-        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
-    )
-    rejected = workspace.repository_items["SemanticModel"]["Rejected"]
-    accepted = workspace.repository_items["SemanticModel"]["Accepted"]
-    rejected.guid = "rejected-model-guid"
-    accepted.guid = "accepted-model-guid"
-    workspace.environment_parameter["semantic_model_binding"] = {
-        "default": {"connection_id": {"PROD": "target-connection-id"}}
-    }
-
-    def invoke(method, url, **_kwargs):
-        if method == "GET" and url.endswith("/v1/connections"):
-            return {
-                "body": {
-                    "value": [
-                        {
-                            "id": "target-connection-id",
-                            "connectivityType": "ShareableCloud",
-                            "connectionDetails": {"type": "SQL", "path": "target"},
-                        }
-                    ]
-                }
-            }
-        if method == "GET" and url.endswith("/accepted-model-guid/connections"):
-            return {"body": {"value": [{"id": "existing-connection", "connectionDetails": {}}]}}
-        if method == "POST":
-            return {"status_code": 200, "body": {}}
-        return {"body": {"value": []}}
-
-    mock_endpoint.invoke.side_effect = invoke
-
-    with pytest.raises(PublishError, match="Failed to publish 1 item"):
-        SemanticModelPublisher(workspace).publish_all()
-
-    assert accepted.skip_publish is False
-    writes = [call.kwargs["url"] for call in mock_endpoint.invoke.call_args_list if call.kwargs["method"] == "POST"]
-    assert any("accepted-model-guid/updateDefinition" in url for url in writes)
-    assert not any("rejected-model-guid/updateDefinition" in url for url in writes)
-    assert any("accepted-model-guid/bindConnection" in url for url in writes)
-    assert not any("rejected-model-guid/bindConnection" in url for url in writes)
+    files = {Path(part["path"]).name: base64.b64decode(part["payload"]).decode("utf-8") for part in parts}
+    assert files["expressions.tmdl"] == TMDL_EXPRESSIONS.replace('"dev_db" meta', '"prod_db" meta')
+    assert files["Sales.tmdl"] == unchanged_table
+    assert json.loads(files["definition.pbism"]) == {"version": "4.0", "compatibilityLevel": 1600}
+    assert files["settings.yaml"] == "environment: production\n"

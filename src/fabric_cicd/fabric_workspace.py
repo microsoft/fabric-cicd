@@ -16,7 +16,11 @@ import dpath
 from azure.core.credentials import TokenCredential
 
 from fabric_cicd import constants
-from fabric_cicd._common._check_utils import check_regex
+from fabric_cicd._common._check_utils import (
+    check_regex,
+    check_valid_json_content,
+    check_valid_yaml_content,
+)
 from fabric_cicd._common._exceptions import (
     FailedPublishedItemStatusError,
     InputError,
@@ -643,13 +647,14 @@ class FabricWorkspace:
             file_obj: The File object instance that provides the file content and file path.
             item_obj: The Item object instance that provides the item type and item name.
         """
+        from fabric_cicd._parameter._tmdl import replace_key_value_tmdl
         from fabric_cicd._parameter._utils import (
-            apply_key_value_replace,
             check_replacement,
             extract_find_value,
             extract_parameter_filters,
             extract_replace_value,
             process_environment_key,
+            replace_key_value,
         )
 
         # Parse the file_obj and item_obj
@@ -666,7 +671,16 @@ class FabricWorkspace:
 
                 # Perform replacement if condition is met and the file type fits the find_key (TMDL, JSON or YAML)
                 if filter_match:
-                    raw_file, _ = apply_key_value_replace(self, parameter_dict, raw_file, file_path)
+                    file_suffix = Path(file_path).suffix.lower()
+                    if parameter_dict["find_key"].lstrip().startswith("$"):
+                        if check_valid_json_content(raw_file):
+                            raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment)
+
+                        # Avoid treating content from non-YAML files as YAML
+                        elif file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(raw_file):
+                            raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment, is_yaml=True)
+                    elif file_suffix == ".tmdl":
+                        raw_file, _ = replace_key_value_tmdl(self, parameter_dict, raw_file, file_label=str(file_path))
 
         if "find_replace" in self.environment_parameter:
             for parameter_dict in self.environment_parameter.get("find_replace"):
@@ -836,21 +850,7 @@ class FabricWorkspace:
         if shell_only_publish:
             combined_body = metadata_body
         else:
-            from fabric_cicd._parameter._utils import check_key_value_match_policy
-
             item_payload = []
-            # Enforce key_value_replace match_policy across the files that will be parameterized
-            check_key_value_match_policy(
-                self,
-                item,
-                [
-                    file
-                    for file in item_files
-                    if not re.match(exclude_path, file.relative_path)
-                    and file.type == "text"
-                    and not str(file.file_path).endswith(".platform")
-                ],
-            )
             for file in item_files:
                 if not re.match(exclude_path, file.relative_path):
                     if file.type == "text" and not str(file.file_path).endswith(".platform"):
@@ -1064,20 +1064,6 @@ class FabricWorkspace:
         path_prefix = f"{folder_path}/{item_dir_name}"
 
         parts = []
-        # Enforce key_value_replace match_policy across the files that will be parameterized
-        from fabric_cicd._parameter._utils import check_key_value_match_policy
-
-        check_key_value_match_policy(
-            self,
-            item,
-            [
-                file
-                for file in item.item_files
-                if not re.match(exclude_path, file.relative_path)
-                and file.type == "text"
-                and not str(file.file_path).endswith(".platform")
-            ],
-        )
         for file in item.item_files:
             if re.match(exclude_path, file.relative_path):
                 continue

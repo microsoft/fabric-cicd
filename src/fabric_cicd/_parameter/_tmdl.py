@@ -40,7 +40,6 @@ _M_META_START_REGEX = re.compile(r"\s+meta\s*\[", re.IGNORECASE)
 _M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
 _M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')
 _M_INTRINSIC_CALL_NAMES = ("date", "datetime", "datetimezone", "time", "duration", "binary", "table")
-_M_INTRINSIC_KEYWORDS = ("#infinity", "#nan")
 # A fence opens only on an assignment line: an optional keyword, a (quoted) name, then "= ```".
 # Description lines ("///") and other text that merely ends with "= ```" never open a fence.
 _TMDL_ASSIGNMENT_PREFIX = r"^[ \t]*(?:[A-Za-z]+[ \t]+)?(?:'(?:[^']|'')*'|[^\s'=/][^\s=]*)[ \t]*="
@@ -185,8 +184,6 @@ def _is_raw_m_literal(text: str) -> bool:
     """True if ``text`` is a supported unquoted M literal that the reader recognizes as a whole literal."""
     if text.lower() in ("true", "false", "null") or _TMDL_NUMBER_REGEX.fullmatch(text):
         return True
-    if text in _M_INTRINSIC_KEYWORDS:
-        return True
     opening = _M_CALL_LITERAL_OPEN_REGEX.match(text)
     if not opening or text[1 : opening.end() - 1].rstrip(" \t") not in _M_INTRINSIC_CALL_NAMES:
         return False
@@ -207,11 +204,9 @@ def _format_m_value(new_value: object, current_literal: str) -> str:
     if current_literal.startswith('"'):
         return _quote_m_text(text)
 
-    if isinstance(new_value, float):
-        if math.isinf(new_value):
-            return "-#infinity" if new_value < 0 else "#infinity"
-        if math.isnan(new_value):
-            return "#nan"
+    if isinstance(new_value, float) and not math.isfinite(new_value):
+        msg = "Non-finite numbers are not supported for unquoted TMDL expression values"
+        raise ValueError(msg)
 
     if new_value is None or isinstance(new_value, (bool, int, float)):
         return text
@@ -388,7 +383,7 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
 
 
 def _replace_tmdl_expression(
-    bodies: list[str], key: TmdlFindKey, resolve_value: Optional[Callable[[], object]], file_label: str
+    bodies: list[str], key: TmdlFindKey, resolve_value: Callable[[], object], file_label: str
 ) -> int:
     """Replaces the literal of top-level parameter expressions named ``key.name``. Returns the match count."""
     count = 0
@@ -408,9 +403,6 @@ def _replace_tmdl_expression(
             continue
 
         count += 1
-        if resolve_value is None:
-            continue
-
         line_index, start, end = found
         target = bodies[line_index]
         current = target[start:end]
@@ -463,7 +455,7 @@ def _is_embedded_json_path(payload: object, segments: list[str]) -> bool:
 
 
 def _replace_tmdl_datasource(
-    bodies: list[str], key: TmdlFindKey, resolve_value: Optional[Callable[[], object]], file_label: str
+    bodies: list[str], key: TmdlFindKey, resolve_value: Callable[[], object], file_label: str
 ) -> int:
     """Replaces a scalar property value under a top-level ``dataSource`` declaration. Returns the match count."""
     count = 0
@@ -512,8 +504,6 @@ def _replace_tmdl_datasource(
                 if not prop_match:
                     continue
                 count += 1
-                if resolve_value is None:
-                    continue
                 current = prop_match.group("value")
                 formatted = _format_datasource_value(resolve_value(), current)
                 bodies[child] = (
@@ -539,7 +529,6 @@ def replace_key_value_tmdl(
     workspace_obj: FabricWorkspace,
     param_dict: dict,
     content: str,
-    count_only: bool = False,
     file_label: str = "TMDL file",
 ) -> tuple[str, int]:
     """
@@ -551,7 +540,6 @@ def replace_key_value_tmdl(
         workspace_obj: The FabricWorkspace object.
         param_dict: The key_value_replace parameter dictionary.
         content: The TMDL file content.
-        count_only: When True, only count the matches and return the content unchanged.
         file_label: A label for the file used in log messages.
 
     Returns:
@@ -576,9 +564,9 @@ def replace_key_value_tmdl(
     bom = "\ufeff" if content.startswith("\ufeff") else ""
     bodies, endings = _split_tmdl_lines(content[len(bom) :])
     replacer = _replace_tmdl_expression if key.kind == "expression" else _replace_tmdl_datasource
-    count = replacer(bodies, key, None if count_only else resolve_value, file_label)
+    count = replacer(bodies, key, resolve_value, file_label)
 
-    if count_only or count == 0:
+    if count == 0:
         return content, count
 
     return bom + _join_tmdl_lines(bodies, endings), count
