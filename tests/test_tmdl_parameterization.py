@@ -1,7 +1,7 @@
 # Copyright (c) Microsoft Corporation.
 # Licensed under the MIT License.
 
-"""Tests for TMDL key_value_replace parsing, policy validation, and publishing."""
+"""Tests for TMDL key_value_replace parsing, replacement, and publishing."""
 
 import base64
 import json
@@ -25,6 +25,7 @@ def mock_endpoint():
     endpoint = MagicMock()
 
     def mock_invoke(method, url, body=None, **_kwargs):
+        """Return canned responses for publishing and discovery requests."""
         if method == "POST" and url.endswith("/items"):
             return {
                 "body": {
@@ -62,6 +63,7 @@ def patched_fabric_workspace(mock_endpoint):
     """Return a factory that creates a FabricWorkspace without API calls."""
 
     def create_workspace(workspace_id, repository_directory, item_type_in_scope=None, **kwargs):
+        """Create a workspace with mocked endpoint calls and real repository discovery."""
         endpoint_patch = patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint)
         deployed_items_patch = patch.object(
             FabricWorkspace, "_refresh_deployed_items", new=lambda self: setattr(self, "deployed_items", {})
@@ -132,6 +134,7 @@ def _create_semantic_model(root: Path, name: str, files: dict[str, str]) -> Path
 
 
 def _semantic_model_workspace(patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content):
+    """Write the parameter file and load a PROD workspace scoped to Semantic Models."""
     (temp_workspace_dir / "parameter.yml").write_text(parameter_content)
     return patched_fabric_workspace(
         workspace_id=valid_workspace_id,
@@ -146,6 +149,7 @@ class TestReplaceKeyValueTmdl:
 
     @pytest.fixture
     def tmdl_workspace(self):
+        """Provide a PROD workspace stub with a Sales Lakehouse."""
         workspace = mock.MagicMock()
         workspace.environment = "PROD"
         workspace.workspace_id = "prod-workspace-id"
@@ -154,11 +158,13 @@ class TestReplaceKeyValueTmdl:
 
     @staticmethod
     def _replace(workspace, find_key, value, content, **kwargs):
+        """Apply a single PROD replacement rule to TMDL content."""
         param_dict = {"find_key": find_key, "replace_value": {"PROD": value}}
         return replace_key_value_tmdl(workspace, param_dict, content, **kwargs)
 
     @staticmethod
     def _changed_lines(before, after):
+        """Return pairs of lines that differ at the same position."""
         return [(old, new) for old, new in zip(before.split("\n"), after.split("\n"), strict=False) if old != new]
 
     @pytest.mark.parametrize(
@@ -175,6 +181,7 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_parse_tmdl_find_key_valid(self, find_key, expected):
+        """Extract the object kind, name, and property path from valid keys."""
         parsed = parse_tmdl_find_key(find_key)
         assert (parsed.kind, parsed.name, parsed.properties) == expected
 
@@ -194,9 +201,11 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_parse_tmdl_find_key_invalid(self, find_key):
+        """Reject malformed keys and selectors outside the supported TMDL syntax."""
         assert parse_tmdl_find_key(find_key) is None
 
     def test_same_line_value_with_quote_escaping(self, tmdl_workspace):
+        """Double embedded quotes when replacing a parameter on its declaration line."""
         result, count = self._replace(tmdl_workspace, "expression.Server", 'prod"sql', TMDL_EXPRESSIONS)
         assert count == 1
         assert self._changed_lines(TMDL_EXPRESSIONS, result) == [
@@ -207,6 +216,7 @@ class TestReplaceKeyValueTmdl:
         ]
 
     def test_quoted_name_next_line_value(self, tmdl_workspace):
+        """Find a quoted parameter name whose value starts on the next line."""
         result, count = self._replace(tmdl_workspace, "expression.'Database Name'", "prod_db", TMDL_EXPRESSIONS)
         assert count == 1
         assert self._changed_lines(TMDL_EXPRESSIONS, result) == [
@@ -217,6 +227,7 @@ class TestReplaceKeyValueTmdl:
         ]
 
     def test_name_match_is_case_insensitive(self, tmdl_workspace):
+        """Match a parameter name regardless of casing."""
         _, count = self._replace(tmdl_workspace, "expression.server", "x", TMDL_EXPRESSIONS)
         assert count == 1
 
@@ -236,6 +247,7 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_value_formatting_by_type(self, tmdl_workspace, find_key, value, old, new):
+        """Format M literals according to the replacement value and original quoting."""
         result, count = self._replace(tmdl_workspace, find_key, value, TMDL_EXPRESSIONS)
         assert count == 1
         changed = self._changed_lines(TMDL_EXPRESSIONS, result)
@@ -253,6 +265,7 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_expression_text_escapes_m_sequences_and_line_controls(self, tmdl_workspace, current_literal, value):
+        """Preserve literal M escape sequences, quotes, and line controls in text."""
         content = f"expression Server = {current_literal} meta [IsParameterQuery=true]\n"
 
         result, count = self._replace(tmdl_workspace, "expression.Server", value, content)
@@ -274,6 +287,8 @@ class TestReplaceKeyValueTmdl:
             ("dev", "TRUE", "TRUE"),
             ("dev", "null", "null"),
             ("dev", "Null", "Null"),
+            ("dev", "", '""'),
+            ("dev", '"prod"', '"""prod"""'),
             ("dev", 'prod"quoted"db', 'prod"quoted"db'),
             ("dev", True, "true"),
             ("dev", False, "false"),
@@ -286,6 +301,7 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_datasource_value_formatting(self, tmdl_workspace, current_literal, value, expected):
+        """Preserve scalar data-source values using TMDL quoting rather than M escaping."""
         content = f"dataSource Src\n\tconnectionString: {current_literal}\n"
 
         result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
@@ -298,6 +314,7 @@ class TestReplaceKeyValueTmdl:
         [("  padded  ", '"  padded  "'), (' "q" ', '" ""q"" "'), ("\tlead", '"\tlead"')],
     )
     def test_unquoted_datasource_value_with_edge_whitespace_is_quoted(self, tmdl_workspace, value, expected):
+        """Quote replacement text so TMDL does not trim its edge whitespace."""
         content = "dataSource Src\n\tconnectionString: dev\n"
 
         result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
@@ -305,15 +322,29 @@ class TestReplaceKeyValueTmdl:
         assert count == 1
         assert result == f"dataSource Src\n\tconnectionString: {expected}\n"
 
+    def test_empty_datasource_value_can_be_replaced_again(self, tmdl_workspace):
+        """Keep an empty data-source property visible to subsequent replacement rules."""
+        content = "dataSource Src\n\tconnectionString: dev\n"
+
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", "", content)
+        assert count == 1
+        assert result == 'dataSource Src\n\tconnectionString: ""\n'
+
+        result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionString", "prod", result)
+        assert count == 1
+        assert result == 'dataSource Src\n\tconnectionString: "prod"\n'
+
     @pytest.mark.parametrize("quoted", [True, False])
     @pytest.mark.parametrize("value", ["a\nb", "a\r\nb", "a\rb"])
     def test_datasource_value_rejects_line_breaks(self, tmdl_workspace, quoted, value):
+        """Reject line breaks in both quoted and unquoted data-source properties."""
         current = '"dev"' if quoted else "dev"
         content = f"dataSource Src\n\tconnectionString: {current}\n"
         with pytest.raises(ValueError, match="cannot contain line breaks"):
             self._replace(tmdl_workspace, "dataSource.Src.connectionString", value, content)
 
     def test_declarations_inside_fenced_bodies_are_ignored(self, tmdl_workspace):
+        """Replace real declarations without touching lookalikes inside a fenced body."""
         content = (
             'expression Server = "dev.sql" meta [IsParameterQuery=true]\n'
             "\n"
@@ -339,6 +370,7 @@ class TestReplaceKeyValueTmdl:
         )
 
     def test_description_ending_with_fence_marker_does_not_open_fence(self, tmdl_workspace):
+        """Keep a real declaration visible after a description containing fence syntax."""
         content = (
             "/// The fence syntax starts with = ```\n"
             'expression Server = "dev" meta [IsParameterQuery=true, Type="Text"]\n'
@@ -351,6 +383,7 @@ class TestReplaceKeyValueTmdl:
         assert result == content.replace('"dev"', '"prod"')
 
     def test_fence_like_line_in_multiline_block_comment_does_not_open_fence(self, tmdl_workspace):
+        """Ignore fake fence openers inside multiline M block comments."""
         content = (
             "expression Helper =\n"
             "\t\tlet\n"
@@ -378,6 +411,7 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_emitted_intrinsic_literal_is_found_by_next_rule(self, tmdl_workspace, first, second):
+        """Allow a later rule to match the intrinsic literal written by an earlier rule."""
         content = 'expression Rows = #table({"Name"}, {{"dev"}}) meta [IsParameterQuery=true, Type="Any"]\n'
 
         result, count = self._replace(tmdl_workspace, "expression.Rows", first, content)
@@ -397,12 +431,14 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_metadata_comments_are_ignored(self, tmdl_workspace, meta):
+        """Recognize the parameter flag even when block comments surround it."""
         content = f'expression Server = "dev.sql" meta {meta}\n'
         result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
         assert count == 1
         assert result == content.replace('"dev.sql"', '"prod.sql"')
 
     def test_metadata_line_comment_in_multiline_body_is_ignored(self, tmdl_workspace):
+        """Read the parameter flag after a line comment in multiline metadata."""
         content = 'expression Server =\n\t\t"dev.sql" meta [Type="Text", // trailing\n\t\t\tIsParameterQuery=true]\n'
         result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
         assert count == 1
@@ -418,9 +454,11 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_metadata_comment_like_text_does_not_mark_parameter(self, tmdl_workspace, content):
+        """Ignore parameter flags that appear only in metadata strings or comments."""
         assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
 
     def test_datasource_and_expression_formatting_are_independent(self, tmdl_workspace):
+        """Escape M sequences in expressions but preserve them in data-source properties."""
         content = (
             'expression Server = "dev.sql" meta [IsParameterQuery=true]\n\ndataSource Src\n\tconnectionString: "dev"\n'
         )
@@ -438,11 +476,13 @@ class TestReplaceKeyValueTmdl:
         )
 
     def test_non_parameter_expression_untouched(self, tmdl_workspace):
+        """Leave a named M helper expression unchanged when it is not a parameter."""
         result, count = self._replace(tmdl_workspace, "expression.Helper", "prod.sql", TMDL_EXPRESSIONS)
         assert count == 0
         assert result == TMDL_EXPRESSIONS
 
     def test_table_and_partition_content_untouched(self, tmdl_workspace):
+        """Ignore parameter-like text inside column expressions and partition sources."""
         table = (
             "table Sales\n"
             "\tlineageTag: 5e\n"
@@ -460,6 +500,7 @@ class TestReplaceKeyValueTmdl:
         assert result == table
 
     def test_crlf_and_bom_preserved(self, tmdl_workspace):
+        """Preserve CRLF line endings and the UTF-8 BOM during replacement."""
         content = "\ufeff" + TMDL_EXPRESSIONS.replace("\n", "\r\n")
         result, count = self._replace(tmdl_workspace, "expression.Server", "prod.sql", content)
         assert count == 1
@@ -471,6 +512,7 @@ class TestReplaceKeyValueTmdl:
         assert result.startswith("\ufeffexpression Server")
 
     def test_items_variable_resolved(self, tmdl_workspace):
+        """Resolve a matched parameter's dynamic item reference before writing its value."""
         with mock.patch(
             "fabric_cicd._parameter._utils.extract_replace_value", return_value="lakehouse-prod-id"
         ) as mock_extract:
@@ -482,11 +524,13 @@ class TestReplaceKeyValueTmdl:
         assert 'expression Server = "lakehouse-prod-id" meta' in result
 
     def test_environment_missing_returns_unchanged(self, tmdl_workspace):
+        """Leave the file unchanged when the rule has no value for the active environment."""
         param_dict = {"find_key": "expression.Server", "replace_value": {"DEV": "x"}}
         result, count = replace_key_value_tmdl(tmdl_workspace, param_dict, TMDL_EXPRESSIONS)
         assert (result, count) == (TMDL_EXPRESSIONS, 0)
 
     def test_replace_range_start_datetime_literal(self, tmdl_workspace):
+        """Replace a RangeStart parameter while preserving its unquoted M datetime syntax."""
         content = (
             'expression RangeStart = #datetime(2020, 1, 1, 0, 0, 0) meta [IsParameterQuery=true, Type="DateTime"]\n'
         )
@@ -498,10 +542,12 @@ class TestReplaceKeyValueTmdl:
 
     @pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
     def test_unquoted_m_expression_rejects_non_finite_numbers(self, tmdl_workspace, value):
+        """Reject infinite and NaN values for an unquoted M parameter."""
         with pytest.raises(ValueError, match="Non-finite numbers"):
             self._replace(tmdl_workspace, "expression.RowLimit", value, TMDL_EXPRESSIONS)
 
     def test_unmatched_tmdl_rule_does_not_resolve_items(self, tmdl_workspace):
+        """Skip dynamic item lookup when the expression does not match."""
         with mock.patch(
             "fabric_cicd._parameter._utils.extract_replace_value", side_effect=AssertionError("unexpected resolution")
         ):
@@ -511,11 +557,12 @@ class TestReplaceKeyValueTmdl:
         assert result == (TMDL_EXPRESSIONS, 0)
 
     def test_unsupported_value_type_raises(self, tmdl_workspace):
+        """Reject a list where the TMDL replacement requires a scalar."""
         with pytest.raises(ValueError, match="Unsupported replace_value type"):
             self._replace(tmdl_workspace, "expression.Server", ["a"], TMDL_EXPRESSIONS)
 
     def test_datasource_property_paths(self, tmdl_workspace):
-        # Covers provider properties and structured properties without an embedded JSON payload.
+        """Match provider and nested structured properties only at their exact paths."""
         content = (Path(__file__).parent / "fixtures" / "tmdl" / "dataSources.tmdl").read_text(encoding="utf-8")
         result, count = self._replace(
             tmdl_workspace, "dataSource.'SQL/dev.sql;db'.connectionDetails.address.server", "prod.sql", content
@@ -536,7 +583,7 @@ class TestReplaceKeyValueTmdl:
 
     @pytest.fixture
     def structured_datasource_tmdl(self):
-        # Unmodified StructuredDataSource export from Microsoft.AnalysisServices 19.120.4.
+        """Load an unmodified StructuredDataSource export from Microsoft.AnalysisServices 19.120.4."""
         path = Path(__file__).parent / "fixtures" / "tmdl" / "structuredDataSources.tmdl"
         return path.read_bytes().decode("utf-8")
 
@@ -556,6 +603,7 @@ class TestReplaceKeyValueTmdl:
     def test_exported_hybrid_datasource_properties(
         self, tmdl_workspace, structured_datasource_tmdl, newline, property_path, old_line, new_line
     ):
+        """Replace exported TMDL properties alongside embedded JSON without changing line endings."""
         content = newline.join(structured_datasource_tmdl.splitlines(keepends=False)) + newline
         key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.connectionDetails.{property_path}"
         value = new_line.split(": ", 1)[1]
@@ -568,6 +616,7 @@ class TestReplaceKeyValueTmdl:
     def test_exported_embedded_json_members_are_unsupported(
         self, tmdl_workspace, structured_datasource_tmdl, property_path
     ):
+        """Raise an unsupported-path error for properties found only in embedded JSON."""
         key = f"dataSource.'SQL/dev-server.database.windows.net;SalesDEV'.{property_path}"
         with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
             self._replace(tmdl_workspace, key, "replacement", structured_datasource_tmdl)
@@ -576,6 +625,7 @@ class TestReplaceKeyValueTmdl:
     def test_absent_tmdl_property_is_not_an_unsupported_json_path(
         self, tmdl_workspace, structured_datasource_tmdl, property_path
     ):
+        """Treat a property absent from both TMDL and embedded JSON as an ordinary miss."""
         leaf = property_path.rsplit(".", 1)[-1]
         content = "".join(
             line
@@ -587,12 +637,14 @@ class TestReplaceKeyValueTmdl:
 
     @pytest.mark.parametrize("name", ["Src", "'Src'"])
     def test_datasource_structured_subtype_header(self, tmdl_workspace, name):
+        """Match quoted and unquoted names in structured data-source headers."""
         content = f"dataSource {name} = structured\n\tconnectionDetails\n\t\tprotocol: tds\n"
         result, count = self._replace(tmdl_workspace, "dataSource.Src.connectionDetails.protocol", "other", content)
         assert (result, count) == (content.replace("tds", "other"), 1)
 
     @pytest.mark.parametrize("fenced", [False, True])
     def test_exported_multiline_parameter(self, tmdl_workspace, fenced):
+        """Replace exported multiline parameters with or without fences."""
         content = (Path(__file__).parent / "fixtures" / "tmdl" / "expressions.tmdl").read_text(encoding="utf-8")
         if fenced:
             content = content.replace("=\n", "= ```\n", 1).rstrip() + "\n\t\t```\n"
@@ -609,9 +661,11 @@ class TestReplaceKeyValueTmdl:
         ],
     )
     def test_non_parameter_metadata_untouched(self, tmdl_workspace, content):
+        """Leave expressions unchanged when metadata has no supported top-level parameter flag."""
         assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
 
     def test_tab_indented_sample_files_parse(self, tmdl_workspace):
+        """Replace exactly one line in the tab-indented sample expression file."""
         sample_dir = Path(__file__).parent.parent / "sample" / "workspace" / "ABC.SemanticModel" / "definition"
         content = (sample_dir / "expressions.tmdl").read_text(encoding="utf-8")
         assert "\n\t" in content

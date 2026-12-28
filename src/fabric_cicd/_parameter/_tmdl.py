@@ -231,7 +231,7 @@ def _format_datasource_value(new_value: object, current_literal: str) -> str:
         msg = "TMDL dataSource property values cannot contain line breaks"
         raise ValueError(msg)
 
-    if current_literal.startswith('"') or text != text.strip():
+    if current_literal.startswith('"') or not text or text.startswith('"') or text != text.strip():
         return '"' + text.replace('"', '""') + '"'
 
     return text
