@@ -1,0 +1,10 @@
+expression Server = "localhost" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 6a2d1f3e-8b4c-4d7a-9e1f-2c3b4a5d6e7f
+
+	annotation PBI_ResultType = Text
+
+expression Database = "SampleDB" meta [IsParameterQuery=true, Type="Text", IsParameterQueryRequired=true]
+	lineageTag: 7b3e2a4f-9c5d-4e8b-8f2a-3d4c5b6e7f80
+
+	annotation PBI_ResultType = Text
+

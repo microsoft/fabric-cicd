@@ -58,7 +58,10 @@ class File:
                 FileTypeError(msg, logger)
         else:
             try:
-                self.contents = self.file_path.read_text(encoding="utf-8")
+                if self.file_path.suffix.lower() == ".tmdl":
+                    self.contents = self.file_path.read_bytes().decode("utf-8")
+                else:
+                    self.contents = self.file_path.read_text(encoding="utf-8")
             except Exception as e:
                 msg = (
                     f"Error reading file {self.file_path} as text.  "

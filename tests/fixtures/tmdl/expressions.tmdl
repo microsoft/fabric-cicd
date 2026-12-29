@@ -1,0 +1,6 @@
+expression Server =
+		"dev.sql"
+		meta [
+		    IsParameterQuery=true,
+		    Type="Text"
+		]

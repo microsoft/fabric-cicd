@@ -1,0 +1,9 @@
+dataSource 'SQL Provider' = provider
+	connectionString: Data Source=dev.sql;Initial Catalog=db
+
+dataSource 'SQL/dev.sql;db'
+	connectionDetails
+		protocol: tds
+		address
+			server: dev.sql
+			database: db

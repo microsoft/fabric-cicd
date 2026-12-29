@@ -647,6 +647,7 @@ class FabricWorkspace:
             file_obj: The File object instance that provides the file content and file path.
             item_obj: The Item object instance that provides the item type and item name.
         """
+        from fabric_cicd._parameter._tmdl import replace_key_value_tmdl
         from fabric_cicd._parameter._utils import (
             check_replacement,
             extract_find_value,
@@ -668,15 +669,18 @@ class FabricWorkspace:
                 input_type, input_name, input_path = extract_parameter_filters(self, parameter_dict)
                 filter_match = check_replacement(input_type, input_name, input_path, item_type, item_name, file_path)
 
-                # Perform replacement if condition is met and file contains valid JSON or YAML
+                # Perform replacement if condition is met and the file type fits the find_key (TMDL, JSON or YAML)
                 if filter_match:
                     file_suffix = Path(file_path).suffix.lower()
-                    if check_valid_json_content(raw_file):
-                        raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment)
+                    if parameter_dict["find_key"].lstrip().startswith("$"):
+                        if check_valid_json_content(raw_file):
+                            raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment)
 
-                    # Avoid treating content from non-YAML files as YAML
-                    elif file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(raw_file):
-                        raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment, is_yaml=True)
+                        # Avoid treating content from non-YAML files as YAML
+                        elif file_suffix in constants.YAML_FILE_EXTENSIONS and check_valid_yaml_content(raw_file):
+                            raw_file = replace_key_value(self, parameter_dict, raw_file, self.environment, is_yaml=True)
+                    elif file_suffix == ".tmdl":
+                        raw_file, _ = replace_key_value_tmdl(self, parameter_dict, raw_file, file_label=str(file_path))
 
         if "find_replace" in self.environment_parameter:
             for parameter_dict in self.environment_parameter.get("find_replace"):

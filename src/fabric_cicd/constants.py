@@ -393,6 +393,7 @@ PARAMETER_MSGS = {
     "valid keys": "{} contains valid keys",
     "mixed format": "Parameter '{}' contains mixed format keys (legacy and new format cannot be combined)",
     "missing required value": "Missing value for '{}' key in {}",
+    "invalid key_value_replace find_key": "Invalid find_key '{}': must be an absolute JSONPath ('$...') or TMDL path (expression.<Name> or dataSource.<Name>.<property>)",
     "valid required values": "Required values in {} are valid",
     "missing replace value": "{} is missing a replace value for '{}' environment'",
     "valid replace value": "Values in 'replace_value' dict in {} are valid",

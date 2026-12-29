@@ -1,0 +1,18 @@
+dataSource 'SQL/dev-server.database.windows.net;SalesDEV'
+	connectionDetails =
+			{
+			  "authentication": null,
+			  "query": null
+			}
+		protocol: tds
+		address
+			server: dev-server.database.windows.net
+			database: SalesDEV
+	credential =
+			{
+			  "kind": "SQL",
+			  "path": "dev-server.database.windows.net;SalesDEV"
+			}
+		authenticationKind: UsernamePassword
+		username: dummy
+

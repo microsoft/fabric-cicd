@@ -133,6 +133,13 @@ key_value_replace:
         PPE: false
         PROD: true
       file_path: "**/.schedules"
+    - find_key: expression.Server
+      replace_value:
+        PPE: "contoso-ppe.database.windows.net"
+        PROD: "contoso-prod.database.windows.net"
+      # Optional fields:
+      item_type: "SemanticModel"
+      item_name: "ABC"
 
 spark_pool:
     # CapacityPool_Large

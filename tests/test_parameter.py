@@ -605,6 +605,25 @@ def test_validate_key_value_replace_replace_value(parameter_object, replace_valu
 
 
 @pytest.mark.parametrize(
+    ("find_key", "replace_value", "valid"),
+    [
+        ("expression.Server", {"DEV": "server", "PROD": None}, True),
+        ("dataSource.Src.connectionString", {"DEV": None, "PROD": "server"}, True),
+        ("expression.Server", {"DEV": None, "PROD": None}, True),
+        ("expression.Server", {"DEV": None, "TEST": "server", "PROD": 1}, False),
+        ("$.server", {"DEV": "server", "PROD": None}, False),
+        ("$.server", {"PROD": None}, False),
+    ],
+)
+def test_key_value_null_validation_depends_on_path(parameter_object, find_key, replace_value, valid):
+    """Allow null only for TMDL while retaining consistency checks for non-null values."""
+    parameter_object.environment_parameter["key_value_replace"] = [
+        {"find_key": find_key, "replace_value": replace_value}
+    ]
+    assert parameter_object._validate_parameter("key_value_replace")[0] is valid
+
+
+@pytest.mark.parametrize(
     ("replace_value", "result", "msg", "desc"),
     [
         (
@@ -3673,3 +3692,31 @@ key_value_replace:
             environment="PPE",
         )
         assert param._search_dynamic_replacement_item_variables_in_parameter_file() is False
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    [
+        "expression.Server",
+        "expression.'Server Name'",
+        "expression.'It''s'",
+        "dataSource.'SQL/dev;db'.connectionString",
+        "dataSource.Src.connectionDetails.address.server",
+    ],
+)
+def test_validate_key_value_find_key_accepts_tmdl_paths(empty_parameter, find_key):
+    """Accept valid TMDL expression and data-source find keys."""
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is True
+    assert msg == "Valid TMDL path"
+
+
+@pytest.mark.parametrize(
+    "find_key",
+    ["expression", "expression.Server.value", "dataSource.Src", "table.Sales.column", "expression.'Unclosed"],
+)
+def test_validate_key_value_find_key_rejects_invalid_tmdl_paths(empty_parameter, find_key):
+    """Reject incomplete, unsupported, and malformed TMDL find keys."""
+    ok, msg = empty_parameter._validate_key_value_find_key({"find_key": find_key})
+    assert ok is False
+    assert "expression.<Name>" in msg
