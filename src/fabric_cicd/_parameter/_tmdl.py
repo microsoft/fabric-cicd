@@ -35,7 +35,7 @@ _TMDL_DATASOURCE_DECLARATION_REGEX = re.compile(
 )
 _M_QUOTED_TEXT_REGEX = re.compile(r'"(?:[^"\r\n]|"")*"')
 _M_CALL_LITERAL_OPEN_REGEX = re.compile(r"#[A-Za-z]+[ \t]*\(")
-_M_BARE_TOKEN_REGEX = re.compile(r'[^\s\[\]"]+')
+_M_BARE_TOKEN_REGEX = re.compile(r'[^\s\[\]"()]+')
 _M_META_START_REGEX = re.compile(r"meta\s*\[", re.IGNORECASE)
 _M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
 _M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')

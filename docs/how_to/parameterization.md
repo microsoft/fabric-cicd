@@ -151,6 +151,7 @@ TMDL paths apply only to `.tmdl` files. TMDL paths do not support Semantic Model
     - Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified
     - The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body
     - Comments around the literal and inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
+    - Parenthesized parameter expressions are not supported and remain unchanged
 - `dataSource.<Name>.<property>[.<property>...]` 
     - Targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`
 

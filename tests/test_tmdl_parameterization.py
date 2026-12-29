@@ -272,6 +272,20 @@ class TestReplaceKeyValueTmdl:
         content = 'expression Server = /* "dev.sql" meta [IsParameterQuery=true]\n'
         assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
 
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "expression RowLimit = (100 meta [IsParameterQuery=true])\n",
+            "expression RowLimit = ((100 meta [IsParameterQuery=true]))\n",
+            "expression RowLimit = (100) meta [IsParameterQuery=true]\n",
+            "expression RowLimit =\n\t\t(100 meta [IsParameterQuery=true])\n",
+            "expression RowLimit = ```\n\t\t(100 meta [IsParameterQuery=true])\n\t\t```\n",
+        ],
+    )
+    def test_parenthesized_expression_is_unchanged(self, tmdl_workspace, content):
+        """Skip unsupported parenthesized expressions without producing invalid M."""
+        assert self._replace(tmdl_workspace, "expression.RowLimit", 200, content) == (content, 0)
+
     @pytest.mark.parametrize("literal", ["#date(2024 /* ) */, 1, 1)", "#date(/* ( */ 2024, 1, 1)"])
     def test_intrinsic_literal_ignores_parentheses_in_comments(self, tmdl_workspace, literal):
         """Locate intrinsic calls without treating comment parentheses as delimiters."""
