@@ -605,6 +605,25 @@ def test_validate_key_value_replace_replace_value(parameter_object, replace_valu
 
 
 @pytest.mark.parametrize(
+    ("find_key", "replace_value", "valid"),
+    [
+        ("expression.Server", {"DEV": "server", "PROD": None}, True),
+        ("dataSource.Src.connectionString", {"DEV": None, "PROD": "server"}, True),
+        ("expression.Server", {"DEV": None, "PROD": None}, True),
+        ("expression.Server", {"DEV": None, "TEST": "server", "PROD": 1}, False),
+        ("$.server", {"DEV": "server", "PROD": None}, False),
+        ("$.server", {"PROD": None}, False),
+    ],
+)
+def test_key_value_null_validation_depends_on_path(parameter_object, find_key, replace_value, valid):
+    """Allow null only for TMDL while retaining consistency checks for non-null values."""
+    parameter_object.environment_parameter["key_value_replace"] = [
+        {"find_key": find_key, "replace_value": replace_value}
+    ]
+    assert parameter_object._validate_parameter("key_value_replace")[0] is valid
+
+
+@pytest.mark.parametrize(
     ("replace_value", "result", "msg", "desc"),
     [
         (

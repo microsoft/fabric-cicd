@@ -36,7 +36,7 @@ _TMDL_DATASOURCE_DECLARATION_REGEX = re.compile(
 _M_QUOTED_TEXT_REGEX = re.compile(r'"(?:[^"\r\n]|"")*"')
 _M_CALL_LITERAL_OPEN_REGEX = re.compile(r"#[A-Za-z]+[ \t]*\(")
 _M_BARE_TOKEN_REGEX = re.compile(r'[^\s\[\]"]+')
-_M_META_START_REGEX = re.compile(r"\s+meta\s*\[", re.IGNORECASE)
+_M_META_START_REGEX = re.compile(r"meta\s*\[", re.IGNORECASE)
 _M_IS_PARAMETER_QUERY_REGEX = re.compile(r"\s*IsParameterQuery\s*=\s*true\s*", re.IGNORECASE)
 _M_META_TOKEN_REGEX = re.compile(r'"(?:[^"]|"")*"|//[^\n]*|/\*[\s\S]*?\*/|[\[\](){},]')
 _M_INTRINSIC_CALL_NAMES = ("date", "datetime", "datetimezone", "time", "duration", "binary", "table")
@@ -46,7 +46,7 @@ _TMDL_ASSIGNMENT_PREFIX = r"^[ \t]*(?:[A-Za-z]+[ \t]+)?(?:'(?:[^']|'')*'|[^\s'=/
 _TMDL_FENCE_OPEN_REGEX = re.compile(rf"{_TMDL_ASSIGNMENT_PREFIX}[ \t]*```[ \t]*$")
 # An assignment with an empty right-hand side is followed by an indented multi-line expression body
 _TMDL_MULTILINE_ASSIGNMENT_REGEX = re.compile(rf"{_TMDL_ASSIGNMENT_PREFIX}[ \t]*$")
-_TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
+_TMDL_NUMBER_REGEX = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 @dataclass
@@ -145,6 +145,14 @@ def _scan_m_call_literal(text: str, pos: int) -> Optional[int]:
                 return None
             index = quoted.end()
             continue
+        if text.startswith("//", index):
+            return None
+        if text.startswith("/*", index):
+            end = text.find("*/", index + 2)
+            if end == -1 or "\n" in text[index:end] or "\r" in text[index:end]:
+                return None
+            index = end + 2
+            continue
         if char == "(":
             depth += 1
         elif char == ")":
@@ -165,16 +173,45 @@ def _scan_m_literals(text: str, pos: int) -> list[int]:
     if call_end is not None:
         ends.append(call_end)
     bare = _M_BARE_TOKEN_REGEX.match(text, pos)
-    if bare and bare.end() not in ends:
-        ends.append(bare.end())
+    if bare:
+        bare_end = bare.end()
+        for marker in ("//", "/*"):
+            comment = text.find(marker, pos, bare_end)
+            if comment != -1:
+                bare_end = min(bare_end, comment)
+        if bare_end > pos and bare_end not in ends:
+            ends.append(bare_end)
     return ends
+
+
+def _skip_m_trivia(text: str, pos: int) -> Optional[int]:
+    """Skip M whitespace and comments, retaining offsets into the original text."""
+    while pos < len(text):
+        if text[pos].isspace():
+            pos += 1
+        elif text.startswith("//", pos):
+            end = text.find("\n", pos + 2)
+            pos = len(text) if end == -1 else end + 1
+        elif text.startswith("/*", pos):
+            end = text.find("*/", pos + 2)
+            if end == -1:
+                return None
+            pos = end + 2
+        else:
+            break
+    return pos
 
 
 def _match_m_parameter_value(body: str) -> Optional[tuple[int, int, int]]:
     """Matches ``<literal> meta [`` at the start of ``body``. Returns literal start/end and the meta-record start."""
-    start = len(body) - len(body.lstrip(" \t"))
+    start = _skip_m_trivia(body, 0)
+    if start is None:
+        return None
     for end in _scan_m_literals(body, start):
-        meta = _M_META_START_REGEX.match(body, end)
+        meta_start = _skip_m_trivia(body, end)
+        if meta_start is None or meta_start == end:
+            continue
+        meta = _M_META_START_REGEX.match(body, meta_start)
         if meta:
             return start, end, meta.end()
     return None
@@ -302,6 +339,8 @@ def _fenced_body_lines(bodies: list[str]) -> set[int]:
             while index < len(bodies) and bodies[index].strip() != "```":
                 fenced.add(index)
                 index += 1
+            if index < len(bodies):
+                fenced.add(index)
         elif _TMDL_MULTILINE_ASSIGNMENT_REGEX.match(bodies[index]):
             body_end = _multiline_body_end(bodies, index)
             fenced.update(range(index + 1, body_end))
@@ -352,33 +391,38 @@ def _find_tmdl_expression_value(bodies: list[str], decl_index: int, rest_start: 
     rest = bodies[decl_index][rest_start:].strip()
     line_index, column = decl_index, rest_start
     body_end = decl_index + 1
-    if not rest or rest == "```":
-        fenced = rest == "```"
+    fenced = rest == "```"
+    if rest and not fenced:
+        inline_match = _match_m_parameter_value(rest)
+        if inline_match and not _is_parameter_query(rest[inline_match[2] :]):
+            return None
+    if not rest or fenced:
         line_index, column = body_end, 0
-        body_indent = None
-        for index in range(decl_index + 1, len(bodies)):
-            line = bodies[index]
-            if fenced:
-                if line.strip() == "```":
-                    break
-            elif line.strip():
-                indent = _indent_width(line)
-                if indent == 0:
-                    break
-                if body_indent is None:
-                    body_indent = indent
-                elif indent < body_indent:
-                    break
-            body_end = index + 1
-        while line_index < body_end and not bodies[line_index].strip():
-            line_index += 1
+    body_indent = None
+    for index in range(decl_index + 1, len(bodies)):
+        line = bodies[index]
+        if fenced:
+            if line.strip() == "```":
+                break
+        elif line.strip():
+            indent = _indent_width(line)
+            if indent == 0:
+                break
+            if body_indent is None:
+                body_indent = indent
+            elif indent < body_indent:
+                break
+        body_end = index + 1
 
     if line_index >= body_end:
         return None
     body = "\n".join([bodies[line_index][column:], *bodies[line_index + 1 : body_end]])
     match = _match_m_parameter_value(body)
     if match and _is_parameter_query(body[match[2] :]):
-        return line_index, column + match[0], column + match[1]
+        preceding = body[: match[0]]
+        line_offset = preceding.count("\n")
+        start = match[0] - preceding.rfind("\n") - 1 if line_offset else column + match[0]
+        return line_index + line_offset, start, start + match[1] - match[0]
     return None
 
 
@@ -408,7 +452,7 @@ def _replace_tmdl_expression(
         current = target[start:end]
         formatted = _format_m_value(resolve_value(), current)
         bodies[line_index] = target[:start] + formatted + target[end:]
-        logger.debug(f"Replacing TMDL expression '{key.name}' value {current} with {formatted} in {file_label}")
+        logger.debug(f"Replacing TMDL expression '{key.name}' in {file_label}")
 
     return count
 
@@ -481,7 +525,9 @@ def _replace_tmdl_datasource(
 
         # Scope of the dataSource block: following lines until the next top-level declaration
         scope_end = index + 1
-        while scope_end < len(bodies) and (not bodies[scope_end].strip() or _indent_width(bodies[scope_end]) > 0):
+        while scope_end < len(bodies) and (
+            scope_end in fenced or not bodies[scope_end].strip() or _indent_width(bodies[scope_end]) > 0
+        ):
             scope_end += 1
         scopes = [(index + 1, scope_end, 0)]
 
@@ -498,7 +544,9 @@ def _replace_tmdl_datasource(
                     if segment_match:
                         child_end = child + 1
                         while child_end < end and (
-                            not bodies[child_end].strip() or _indent_width(bodies[child_end]) > child_indent
+                            child_end in fenced
+                            or not bodies[child_end].strip()
+                            or _indent_width(bodies[child_end]) > child_indent
                         ):
                             child_end += 1
                         child_start = child + 1

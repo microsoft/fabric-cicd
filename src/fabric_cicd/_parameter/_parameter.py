@@ -453,7 +453,12 @@ class Parameter:
         validation_steps = [
             ("keys", lambda param_dict: self._validate_parameter_keys(param_name, list(param_dict.keys()))),
             ("required values", lambda param_dict: self._validate_required_values(param_name, param_dict)),
-            ("replace_value", lambda param_dict: self._validate_replace_value(param_name, param_dict["replace_value"])),
+            (
+                "replace_value",
+                lambda param_dict: self._validate_replace_value(
+                    param_name, param_dict["replace_value"], param_dict.get("find_key")
+                ),
+            ),
             ("optional values", lambda param_dict: self._validate_optional_values(param_name, param_dict)),
         ]
         # Set the proper find_value key name based on the parameter
@@ -828,14 +833,17 @@ class Parameter:
         except re.error as e:
             return False, f"Invalid regex {pattern}: {e}"
 
-    def _validate_replace_value(self, param_name: str, replace_value: dict) -> tuple[bool, str]:
+    def _validate_replace_value(
+        self, param_name: str, replace_value: dict, find_key: Optional[str] = None
+    ) -> tuple[bool, str]:
         """Validate the replace_value dictionary."""
         # Validate replace_value dictionary values
         if param_name == "find_replace":
             is_valid, msg = self._validate_find_replace_replace_value(replace_value)
 
         if param_name == "key_value_replace":
-            is_valid, msg = self._validate_key_value_replace_replace_value(replace_value)
+            is_tmdl = isinstance(find_key, str) and parse_tmdl_find_key(find_key) is not None
+            is_valid, msg = self._validate_key_value_replace_replace_value(replace_value, allow_null=is_tmdl)
 
         if param_name == "spark_pool":
             is_valid, msg = self._validate_spark_pool_replace_value(replace_value)
@@ -858,25 +866,29 @@ class Parameter:
 
         return True, constants.PARAMETER_MSGS["valid replace value"].format("find_replace")
 
-    def _validate_key_value_replace_replace_value(self, replace_value: dict) -> tuple[bool, str]:
+    def _validate_key_value_replace_replace_value(
+        self, replace_value: dict, allow_null: bool = False
+    ) -> tuple[bool, str]:
         """Validate the replace_value dictionary values in key_value_replace parameters.
 
-        For key_value_replace, we allow any data type but all values should be of the same type
-        to ensure consistency when replacing values in JSON/YAML files.
+        Non-null values must have the same type. Null is allowed only for TMDL rules.
         """
         if not replace_value:
             return False, constants.PARAMETER_MSGS["missing replace value"].format("key_value_replace", "any")
 
         # Get the first value to determine the expected type
-        first_env = next(iter(replace_value))
+        first_env = next((env for env, value in replace_value.items() if not allow_null or value is not None), None)
+        if first_env is None:
+            return True, constants.PARAMETER_MSGS["valid replace value"].format("key_value_replace")
         first_value = replace_value[first_env]
         expected_type = type(first_value)
 
         for environment in replace_value:
             value = replace_value[environment]
 
-            # Check if value is None/empty (not allowed)
             if value is None:
+                if allow_null:
+                    continue
                 return False, constants.PARAMETER_MSGS["missing replace value"].format("key_value_replace", environment)
 
             # Check type consistency across all environments

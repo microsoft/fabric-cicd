@@ -215,6 +215,15 @@ class TestReplaceKeyValueTmdl:
             )
         ]
 
+    def test_expression_replacement_does_not_log_values(self, tmdl_workspace):
+        """Avoid exposing old or replacement parameter values in debug logs."""
+        content = 'expression Server = "original-secret" meta [IsParameterQuery=true]\n'
+        with mock.patch("fabric_cicd._parameter._tmdl.logger.debug") as debug:
+            self._replace(tmdl_workspace, "expression.Server", "replacement-secret", content)
+        messages = " ".join(str(call) for call in debug.call_args_list)
+        assert "original-secret" not in messages
+        assert "replacement-secret" not in messages
+
     def test_quoted_name_next_line_value(self, tmdl_workspace):
         """Find a quoted parameter name whose value starts on the next line."""
         result, count = self._replace(tmdl_workspace, "expression.'Database Name'", "prod_db", TMDL_EXPRESSIONS)
@@ -231,11 +240,66 @@ class TestReplaceKeyValueTmdl:
         _, count = self._replace(tmdl_workspace, "expression.server", "x", TMDL_EXPRESSIONS)
         assert count == 1
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize(
+        "content",
+        [
+            'expression Server = /* leading */ "dev.sql" meta [IsParameterQuery=true]\n',
+            'expression Server = /* leading\n\t\tcomment */ "dev.sql" meta [IsParameterQuery=true]\n',
+            'expression Server = "dev.sql" /* between */ meta [IsParameterQuery=true]\n',
+            'expression Server = "dev.sql"/* between */meta [IsParameterQuery=true]\n',
+            'expression Server =\n\t\t// leading\n\t\t"dev.sql" meta [IsParameterQuery=true]\n',
+            'expression Server =\n\t\t/* leading\n\t\tcomment */ "dev.sql" meta [IsParameterQuery=true]\n',
+            'expression Server =\n\t\t"dev.sql" // between\n\t\tmeta [IsParameterQuery=true]\n',
+            'expression Server = ```\n\t\t// leading\n\t\t"dev.sql" /* between */ meta [IsParameterQuery=true]\n\t\t```\n',
+        ],
+    )
+    def test_expression_comments_preserve_literal_location(self, tmdl_workspace, content, newline):
+        """Replace only the literal when comments surround it on one or multiple lines."""
+        content = content.replace("\n", newline)
+        assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (
+            content.replace('"dev.sql"', '"prod.sql"'),
+            1,
+        )
+
+    def test_unquoted_expression_with_adjacent_comment(self, tmdl_workspace):
+        """Treat an adjacent M block comment as a separator after an unquoted literal."""
+        content = "expression Server = 100/* comment */meta [IsParameterQuery=true]\n"
+        assert self._replace(tmdl_workspace, "expression.Server", 200, content) == (content.replace("100", "200"), 1)
+
+    def test_unterminated_expression_comment_is_ignored(self, tmdl_workspace):
+        """Leave an expression unchanged when a block comment is not closed."""
+        content = 'expression Server = /* "dev.sql" meta [IsParameterQuery=true]\n'
+        assert self._replace(tmdl_workspace, "expression.Server", "prod.sql", content) == (content, 0)
+
+    @pytest.mark.parametrize("literal", ["#date(2024 /* ) */, 1, 1)", "#date(/* ( */ 2024, 1, 1)"])
+    def test_intrinsic_literal_ignores_parentheses_in_comments(self, tmdl_workspace, literal):
+        """Locate intrinsic calls without treating comment parentheses as delimiters."""
+        content = f"expression Server = {literal} meta [IsParameterQuery=true]\n"
+        assert self._replace(tmdl_workspace, "expression.Server", "#date(2025, 1, 1)", content) == (
+            content.replace(literal, "#date(2025, 1, 1)"),
+            1,
+        )
+
+    @pytest.mark.parametrize("literal", ["#date(2025, 1, 1 /* )", "#date(2025, 1, 1 // )"])
+    def test_intrinsic_replacement_with_unterminated_comment_is_quoted(self, tmdl_workspace, literal):
+        """Do not emit an unterminated M comment as an unquoted intrinsic call."""
+        content = "expression Server = 100 meta [IsParameterQuery=true]\n"
+        assert self._replace(tmdl_workspace, "expression.Server", literal, content) == (
+            content.replace("100", f'"{literal}"'),
+            1,
+        )
+
     @pytest.mark.parametrize(
         ("find_key", "value", "old", "new"),
         [
             ("expression.RowLimit", 500, "\t\t100 meta", "\t\t500 meta"),
             ("expression.RowLimit", "250", "\t\t100 meta", "\t\t250 meta"),
+            ("expression.RowLimit", "1.", "\t\t100 meta", '\t\t"1." meta'),
+            ("expression.RowLimit", "1.e3", "\t\t100 meta", '\t\t"1.e3" meta'),
+            ("expression.RowLimit", "\uff11\uff12\uff13", "\t\t100 meta", '\t\t"\uff11\uff12\uff13" meta'),
+            ("expression.RowLimit", "-.5e+3", "\t\t100 meta", "\t\t-.5e+3 meta"),
+            ("expression.RowLimit", "1.25E-3", "\t\t100 meta", "\t\t1.25E-3 meta"),
             ("expression.StartDate", "#date(2025, 6, 30)", "= #date(2024, 1, 1) meta", "= #date(2025, 6, 30) meta"),
             ("expression.IsTest", False, "= true meta", "= false meta"),
             ("expression.IsTest", "FALSE", "= true meta", "= false meta"),
@@ -625,6 +689,24 @@ class TestReplaceKeyValueTmdl:
         with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
             self._replace(tmdl_workspace, "dataSource.Src.connectionDetails.authentication", "x", content)
 
+    def test_datasource_fenced_json_ignores_body_indentation(self, tmdl_workspace):
+        """Keep fenced JSON inside its data source even when it is not indented."""
+        content = (
+            "dataSource Src = structured\n"
+            "\tconnectionDetails = ```\n"
+            '{"authentication": null}\n'
+            "```\n"
+            "\t\taddress\n"
+            "\t\t\tserver: dev.sql\n"
+            "\n"
+            "dataSource Other\n"
+            "\tconnectionString: untouched\n"
+        )
+        key = "dataSource.Src.connectionDetails.address.server"
+        assert self._replace(tmdl_workspace, key, "prod.sql", content) == (content.replace("dev.sql", "prod.sql"), 1)
+        with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
+            self._replace(tmdl_workspace, "dataSource.Src.connectionDetails.authentication", "x", content)
+
     @pytest.mark.parametrize(
         "property_path", ["connectionDetails.authentication", "connectionDetails.query", "credential.kind"]
     )
@@ -689,9 +771,33 @@ class TestReplaceKeyValueTmdl:
         assert len(self._changed_lines(content, result)) == 1
 
 
+@pytest.mark.parametrize("environment_values", ["DEV: 100\n        PROD: null", "_ALL_: null"])
+def test_tmdl_yaml_null_replacement(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, environment_values
+):
+    """Load native YAML null and publish it as an unquoted M null literal."""
+    parameter_content = f"""
+key_value_replace:
+    - find_key: expression.RowLimit
+      replace_value:
+        {environment_values}
+"""
+    _create_semantic_model(temp_workspace_dir, "Sales", {"definition/expressions.tmdl": TMDL_EXPRESSIONS})
+    workspace = _semantic_model_workspace(
+        patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, parameter_content
+    )
+    item = workspace.repository_items["SemanticModel"]["Sales"]
+    parts = workspace._prepare_bulk_item_parts(item, SemanticModelPublisher(workspace))
+    content = next(
+        base64.b64decode(part["payload"]).decode("utf-8") for part in parts if part["path"].endswith(".tmdl")
+    )
+    assert content == TMDL_EXPRESSIONS.replace("100 meta", "null meta")
+
+
 @pytest.mark.parametrize("bulk", [False, True], ids=["standard", "bulk"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 def test_tmdl_parameterization_end_to_end(
-    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint, bulk
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id, mock_endpoint, bulk, newline
 ):
     """Definition payloads include TMDL, JSON, and YAML replacements in both publish modes."""
     parameter_content = """
@@ -714,12 +820,13 @@ key_value_replace:
         PROD: production
       item_name: Sales
 """
-    unchanged_table = 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n'
+    expressions = "\ufeff" + TMDL_EXPRESSIONS.replace("\n", newline)
+    unchanged_table = 'table Sales\n\tcolumn Server\n\t\texpression = "dev_db"\n'.replace("\n", newline)
     _create_semantic_model(
         temp_workspace_dir,
         "Sales",
         {
-            "definition/expressions.tmdl": TMDL_EXPRESSIONS,
+            "definition/expressions.tmdl": expressions,
             "definition/tables/Sales.tmdl": unchanged_table,
             "definition.pbism": '{"version": "4.0", "compatibilityLevel": 1550}',
             "settings.yaml": "environment: development\n",
@@ -741,7 +848,7 @@ key_value_replace:
         parts = body["definition"]["parts"]
 
     files = {Path(part["path"]).name: base64.b64decode(part["payload"]).decode("utf-8") for part in parts}
-    assert files["expressions.tmdl"] == TMDL_EXPRESSIONS.replace('"dev_db" meta', '"prod_db" meta')
+    assert files["expressions.tmdl"] == expressions.replace('"dev_db" meta', '"prod_db" meta')
     assert files["Sales.tmdl"] == unchanged_table
     assert json.loads(files["definition.pbism"]) == {"version": "4.0", "compatibilityLevel": 1600}
     assert files["settings.yaml"] == "environment: production\n"

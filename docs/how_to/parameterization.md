@@ -150,7 +150,7 @@ TMDL paths apply only to `.tmdl` files. TMDL paths do not support Semantic Model
     - Targets a top-level Power Query parameter
     - Only expressions marked `IsParameterQuery=true` are replaced; tables, columns, and partitions are not modified
     - The value and its `meta [...]` record can be on the declaration line, in an indented expression body starting on the next line, or in a fenced expression body
-    - Comments inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
+    - Comments around the literal and inside the `meta [...]` record are ignored, and declaration-like lines inside another expression's fenced body are not treated as declarations
 - `dataSource.<Name>.<property>[.<property>...]` 
     - Targets a scalar property of a top-level `dataSource`, for example `dataSource.'SQL/server;db'.connectionDetails.address.server`
 
@@ -159,8 +159,8 @@ For complete parameter and data-source configuration examples, see [Semantic Mod
 > **Notes:**
 >
 > - **Structured data sources:** In TOM exports, paths can target TMDL properties such as `connectionDetails.protocol` and `connectionDetails.address.server`. Targeting an embedded JSON member raises an unsupported-path error.
-> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively; the `expression.` and `dataSource.` prefixes are case-sensitive.
-> - **Replacement values:** Use normal YAML syntax in `parameter.yml`; do not add M-specific escaping.
+> - **Names:** Single-quote names containing spaces, dots, or other special characters, for example `expression.'Server Name'`. Use `''` for a literal single quote. Names are matched case-insensitively; the `expression.` and `dataSource.` prefixes are reserved and therefore case-sensitive.
+> - **Replacement values:** Use normal YAML syntax in `parameter.yml`; do not add M-specific escaping. TMDL rules accept native YAML `null`, including alongside consistently typed non-null values in other environments.
 >     - **M expressions:** Text is quoted and escaped as needed. If the original is unquoted, numbers, booleans, `null`, and single supported M literals (such as `#date(2025, 1, 1)`) stay unquoted.
 >     - **Data-source properties:** Text keeps its casing and literal `#(` sequences. Values keep their existing quoting style unless leading or trailing whitespace requires quotes. Line breaks are not allowed.
 
