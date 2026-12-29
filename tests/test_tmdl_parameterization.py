@@ -610,6 +610,21 @@ class TestReplaceKeyValueTmdl:
 
         assert self._replace(tmdl_workspace, key, value, content) == (content.replace(old_line, new_line), 1)
 
+    @pytest.mark.parametrize("newline", ["\n", "\r\n"])
+    @pytest.mark.parametrize("fenced", [False, True])
+    def test_datasource_inline_and_fenced_json(self, tmdl_workspace, newline, fenced):
+        """Traverse TMDL children after inline or fenced JSON without changing the JSON."""
+        payload = '{"authentication": null, "query": null}'
+        assignment = f"```\n\t\t{payload}\n\t\t```" if fenced else payload
+        content = (
+            f"dataSource Src = structured\n\tconnectionDetails = {assignment}\n\t\taddress\n\t\t\tserver: dev.sql\n"
+        ).replace("\n", newline)
+        key = "dataSource.Src.connectionDetails.address.server"
+
+        assert self._replace(tmdl_workspace, key, "prod.sql", content) == (content.replace("dev.sql", "prod.sql"), 1)
+        with pytest.raises(ParameterFileError, match=r"Unsupported TMDL dataSource path.*embedded JSON"):
+            self._replace(tmdl_workspace, "dataSource.Src.connectionDetails.authentication", "x", content)
+
     @pytest.mark.parametrize(
         "property_path", ["connectionDetails.authentication", "connectionDetails.query", "credential.kind"]
     )

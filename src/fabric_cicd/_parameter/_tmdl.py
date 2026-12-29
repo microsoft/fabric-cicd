@@ -427,19 +427,30 @@ def _direct_children(bodies: list[str], start: int, end: int, parent_indent: int
     ]
 
 
-def _skip_datasource_json(bodies: list[str], start: int, end: int, file_label: str) -> tuple[int, object]:
+def _skip_datasource_json(
+    bodies: list[str], start: int, end: int, file_label: str, assignment: str = ""
+) -> tuple[int, object]:
     """Skip the leading JSON object in a TOM assignment block before walking its TMDL children."""
+    if assignment == "```":
+        closing = next((index for index in range(start, end) if bodies[index].strip() == "```"), end)
+        if closing == end:
+            msg = f"Unterminated fenced TMDL dataSource assignment in {file_label}"
+            raise ParameterFileError(msg, logger)
+        _, payload = _skip_datasource_json(bodies, start, closing, file_label)
+        return closing + 1, payload
+
     first = next((i for i in range(start, end) if bodies[i].strip()), end)
-    if first == end or not bodies[first].lstrip().startswith("{"):
+    if not assignment and (first == end or not bodies[first].lstrip().startswith("{")):
         return start, None
 
-    text = "\n".join(bodies[first:end]).lstrip()
+    text = (assignment + "\n" + "\n".join(bodies[start:end])) if assignment else "\n".join(bodies[first:end]).lstrip()
     try:
         payload, offset = json.JSONDecoder().raw_decode(text)
     except json.JSONDecodeError as exc:
         msg = f"Invalid embedded JSON in TMDL dataSource in {file_label}: {exc.msg}"
         raise ParameterFileError(msg, logger) from exc
-    return first + text.count("\n", 0, offset) + 1, payload
+    json_end = start + text.count("\n", 0, offset) if assignment else first + text.count("\n", 0, offset) + 1
+    return json_end, payload
 
 
 def _is_embedded_json_path(payload: object, segments: list[str]) -> bool:
@@ -476,7 +487,10 @@ def _replace_tmdl_datasource(
 
         # Walk nested property blocks for all but the final segment
         for depth, segment in enumerate(key.properties[:-1]):
-            segment_regex = re.compile(rf"[ \t]+{re.escape(segment)}[ \t]*(?P<separator>[:=])?[ \t]*", re.IGNORECASE)
+            segment_regex = re.compile(
+                rf"[ \t]+{re.escape(segment)}[ \t]*(?:[:][ \t]*|(?P<assignment>=)[ \t]*(?P<value>\{{.*|```)?[ \t]*)?",
+                re.IGNORECASE,
+            )
             next_scopes = []
             for start, end, parent_indent in scopes:
                 for child, child_indent in _direct_children(bodies, start, end, parent_indent):
@@ -488,8 +502,10 @@ def _replace_tmdl_datasource(
                         ):
                             child_end += 1
                         child_start = child + 1
-                        if segment_match.group("separator") == "=":
-                            child_start, payload = _skip_datasource_json(bodies, child_start, child_end, file_label)
+                        if segment_match.group("assignment"):
+                            child_start, payload = _skip_datasource_json(
+                                bodies, child_start, child_end, file_label, segment_match.group("value") or ""
+                            )
                             found_in_json |= _is_embedded_json_path(payload, key.properties[depth + 1 :])
                         next_scopes.append((child_start, child_end, child_indent))
             scopes = next_scopes
