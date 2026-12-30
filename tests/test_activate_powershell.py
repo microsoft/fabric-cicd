@@ -33,15 +33,21 @@ function uv {
     $global:LASTEXITCODE = [int]$env:TEST_UV_EXIT_CODE
 }
 & (Join-Path $env:TEST_REPO 'activate.ps1')
+Write-Output "VIRTUAL_ENV=$env:VIRTUAL_ENV"
+if (Test-Path function:global:deactivate) { Write-Output 'deactivate defined' }
 """
+
+SUCCESSFUL_ACTIVATION = (
+    "Write-Output 'repository activation ran'; $env:VIRTUAL_ENV = 'test-venv'; function global:deactivate {}"
+)
 
 
 @pytest.mark.parametrize(
     ("use_repo_cwd", "sync_exit_code", "activation", "expected_error"),
     [
-        (True, 0, "Write-Output 'repository activation ran'", None),
-        (False, 0, "Write-Output 'repository activation ran'", None),
-        (False, 17, "Write-Output 'repository activation ran'", "uv sync failed with exit code 17."),
+        (True, 0, SUCCESSFUL_ACTIVATION, None),
+        (False, 0, SUCCESSFUL_ACTIVATION, None),
+        (False, 17, SUCCESSFUL_ACTIVATION, "uv sync failed with exit code 17."),
         (False, 0, None, "Virtual environment activation script not found:"),
         (False, 0, "Write-Error 'activation failed'", "activation failed"),
     ],
@@ -72,6 +78,8 @@ def test_activation_uses_script_repository(
     if expected_error is None:
         assert completed.returncode == 0, completed.stderr
         assert "repository activation ran" in completed.stdout
+        assert "VIRTUAL_ENV=test-venv" in completed.stdout
+        assert "deactivate defined" in completed.stdout
     else:
         assert completed.returncode != 0
         assert expected_error in completed.stderr
