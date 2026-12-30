@@ -121,16 +121,25 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 # Activate the environment
-uv sync --python 3.11
-$venvPath = ".venv\Scripts\activate.ps1"
+uv sync --directory $PSScriptRoot --python 3.11
+if ($LASTEXITCODE -ne 0) {
+    throw "uv sync failed with exit code $LASTEXITCODE."
+}
 
-if (Test-Path $venvPath) {
-    & $venvPath
-    Write-Host "venv activated"
+$venvPath = Join-Path $PSScriptRoot '.venv\Scripts\activate.ps1'
+if (-not (Test-Path -LiteralPath $venvPath -PathType Leaf)) {
+    throw "Virtual environment activation script not found: $venvPath"
 }
-else {
-    Write-Host "venv not found"
+& {
+    $ErrorActionPreference = 'Stop'
+    try {
+        & $venvPath
+    }
+    catch {
+        throw "Virtual environment activation failed: $($_.Exception.Message)"
+    }
 }
+Write-Host "venv activated"
 
 Write-Host ""
 Write-Host "To deactivate the environment, run " -NoNewline
