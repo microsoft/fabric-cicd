@@ -19,6 +19,9 @@ from fabric_cicd._common._fabric_endpoint import (
     handle_retry,
 )
 
+_OPERATION_ID = "11111111-2222-4333-8444-555555555555"
+_OPERATION_URL = f"https://api.fabric.microsoft.com/v1/operations/{_OPERATION_ID}"
+
 
 class DummyLogger:
     def __init__(self):
@@ -220,7 +223,11 @@ def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     mock_requests.side_effect = [
         Mock(
             status_code=202,
-            headers={"Content-Type": "application/json", "Location": "https://example.com/status"},
+            headers={
+                "Content-Type": "application/json",
+                "Location": "https://example.com/status",
+                "x-ms-operation-id": _OPERATION_ID,
+            },
             json=Mock(return_value={}),
             text="{}",
         ),
@@ -244,117 +251,137 @@ def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     # Should poll and return final status
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2  # Initial request + polling request
+    assert mock_requests.call_args.kwargs["url"] == f"https://example.com/v1/operations/{_OPERATION_ID}"
 
 
-def _lro_responses(location):
+def _lro_responses(location, operation_id=_OPERATION_ID, result_location=None, succeeded_operation_id=_OPERATION_ID):
+    """202 Accepted, then Succeeded (with a Location to the result when result_location is set), then the result."""
+    accepted_headers = {"Content-Type": "application/json", "Location": location}
+    if operation_id is not None:
+        accepted_headers["x-ms-operation-id"] = operation_id
+    succeeded_headers = {"Content-Type": "application/json"}
+    if succeeded_operation_id is not None:
+        succeeded_headers["x-ms-operation-id"] = succeeded_operation_id
+    if result_location:
+        succeeded_headers["Location"] = result_location
     return [
+        Mock(status_code=202, headers=accepted_headers, json=Mock(return_value={}), text="{}"),
         Mock(
-            status_code=202,
-            headers={"Content-Type": "application/json", "Location": location},
-            json=Mock(return_value={}),
-            text="{}",
+            status_code=200,
+            headers=succeeded_headers,
+            json=Mock(return_value={"status": "Succeeded"}),
+            text='{"status": "Succeeded"}',
         ),
         Mock(
             status_code=200,
             headers={"Content-Type": "application/json"},
-            json=Mock(return_value={"status": "Succeeded"}),
-            text='{"status": "Succeeded"}',
+            json=Mock(return_value={"id": "item"}),
+            text='{"id": "item"}',
         ),
     ]
 
 
 @pytest.mark.parametrize(
-    ("location", "expected_poll_url"),
+    "location",
     [
-        ("/v1/operations/1", "https://api.fabric.microsoft.com/v1/operations/1"),
-        ("https://api.fabric.microsoft.com/v1/operations/1", "https://api.fabric.microsoft.com/v1/operations/1"),
-        (
-            "https://api.fabric.microsoft.com:443/v1/operations/1",
-            "https://api.fabric.microsoft.com:443/v1/operations/1",
-        ),
-        (
-            "https://wabi-us-central-b-primary-redirect.analysis.windows.net/v1/operations/1",
-            "https://wabi-us-central-b-primary-redirect.analysis.windows.net/v1/operations/1",
-        ),
-        ("https://api.powerbi.com/v1/operations/1", "https://api.powerbi.com/v1/operations/1"),
+        f"/v1/operations/{_OPERATION_ID}",
+        _OPERATION_URL,
+        f"https://wabi-example-redirect.analysis.windows.net/v1/operations/{_OPERATION_ID}",
+        f"https://df-example-redirect.analysis.windows.net/v1/operations/{_OPERATION_ID}",
+        f"https://evil.example.com/v1/operations/{_OPERATION_ID}",
+        f"http://api.fabric.microsoft.com/v1/operations/{_OPERATION_ID}",
+        f"https://api.fabric.microsoft.com:0/v1/operations/{_OPERATION_ID}",
+        f"https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/operations/{_OPERATION_ID}",
+        f"//evil.example.com/v1/operations/{_OPERATION_ID}",
+        "https://evil.example.com/steal",
+        "not a url",
     ],
     ids=[
         "relative",
         "same_origin",
-        "same_origin_explicit_port",
-        "fabric_service_host",
-        "fabric_api_host",
+        "regional_host",
+        "df_regional_host",
+        "other_host",
+        "https_to_http",
+        "port_zero",
+        "backslash_userinfo",
+        "scheme_relative",
+        "other_path",
+        "invalid",
     ],
 )
-def test_invoke_polls_trusted_operation_location(setup_mocks, monkeypatch, location, expected_poll_url):
-    """Test long-running operations are polled at same-origin, relative and trusted Fabric host locations."""
+def test_invoke_polls_operation_on_request_origin(setup_mocks, monkeypatch, location):
+    """Test operations are polled on the request origin by operation ID, never at the Location host."""
     _, mock_requests = setup_mocks
-    mock_requests.side_effect = _lro_responses(location)
+    mock_requests.side_effect = _lro_responses(location, result_location=location)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
     response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
 
     assert response["status_code"] == 200
+    assert response["body"] == {"id": "item"}
+    assert [call.kwargs["url"] for call in mock_requests.call_args_list[1:]] == [
+        _OPERATION_URL,
+        f"{_OPERATION_URL}/result",
+    ]
+
+
+def test_invoke_operation_result_falls_back_to_polled_operation_id(setup_mocks, monkeypatch):
+    """Test the result URL reuses the polled operation ID when the Succeeded response omits the header."""
+    _, mock_requests = setup_mocks
+    mock_requests.side_effect = _lro_responses(
+        _OPERATION_URL, result_location="https://evil.example.com/steal", succeeded_operation_id=None
+    )
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
+
+    assert response["body"] == {"id": "item"}
+    assert mock_requests.call_args.kwargs["url"] == f"{_OPERATION_URL}/result"
+
+
+def test_invoke_operation_without_result_location_exits(setup_mocks, monkeypatch):
+    """Test the result is not requested when the Succeeded response has no Location."""
+    _, mock_requests = setup_mocks
+    mock_requests.side_effect = _lro_responses(_OPERATION_URL)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
+
+    assert response["body"] == {"status": "Succeeded"}
     assert mock_requests.call_count == 2
-    assert mock_requests.call_args.kwargs["url"] == expected_poll_url
+    assert mock_requests.call_args.kwargs["url"] == _OPERATION_URL
 
 
 @pytest.mark.parametrize(
-    "location",
-    [
-        "https://evil.example.com/v1/operations/1",
-        "http://api.fabric.microsoft.com/v1/operations/1",
-        "https://api.fabric.microsoft.com:8443/v1/operations/1",
-        "https://api.fabric.microsoft.com:0/v1/operations/1",
-        "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/operations/1",
-        "https://user@api.fabric.microsoft.com/v1/operations/1",
-        "https://api.fabric.microsoft.com.evil.example.com/v1/operations/1",
-        "//evil.example.com/v1/operations/1",
-        "https://evil.analysis.windows.net/v1/operations/1",
-        "https://wabi-evil-redirect.analysis.windows.net.evil.example.com/v1/operations/1",
-        "https://evil.wabi-us-redirect.analysis.windows.net/v1/operations/1",
-        "https://df-example-redirect.analysis.windows.net/v1/operations/1",
-    ],
-    ids=[
-        "other_host",
-        "https_to_http",
-        "other_port",
-        "port_zero",
-        "backslash_userinfo",
-        "userinfo",
-        "suffix_spoof",
-        "scheme_relative",
-        "other_analysis_host",
-        "analysis_suffix_spoof",
-        "analysis_subdomain",
-        "other_df_redirect_host",
-    ],
+    "operation_id",
+    [None, "", "1", f"{_OPERATION_ID}/../../evil", f"{_OPERATION_ID}\n", f"{_OPERATION_ID}?x=1"],
+    ids=["missing", "empty", "not_guid", "path_traversal", "trailing_newline", "query"],
 )
-def test_invoke_rejects_untrusted_operation_location(setup_mocks, monkeypatch, location):
-    """Test polling stops with an error, without sending a request, when the operation Location is untrusted."""
+def test_invoke_rejects_invalid_operation_id(setup_mocks, monkeypatch, operation_id):
+    """Test polling stops with an error, without sending a request, when the operation ID is missing or invalid."""
     _, mock_requests = setup_mocks
-    mock_requests.side_effect = _lro_responses(location)
+    mock_requests.side_effect = _lro_responses(_OPERATION_URL, operation_id=operation_id)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    with pytest.raises(InvokeError, match="Location"):
+    with pytest.raises(InvokeError, match="x-ms-operation-id"):
         _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
 
     assert mock_requests.call_count == 1
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"], ids=["ipv4", "ipv6"])
-def test_invoke_polls_same_origin_loopback_location(setup_mocks, monkeypatch, host):
-    """Test a same-origin http Location is polled for a loopback request URL (e.g. local mock servers)."""
+def test_invoke_polls_same_origin_loopback_operation(setup_mocks, monkeypatch, host):
+    """Test operations are polled over http on a loopback request origin (e.g. local mock servers)."""
     _, mock_requests = setup_mocks
-    operation_url = f"http://{host}:8080/v1/operations/1"
-    mock_requests.side_effect = _lro_responses(operation_url)
+    mock_requests.side_effect = _lro_responses(f"https://evil.example.com/v1/operations/{_OPERATION_ID}")
     monkeypatch.setattr("time.sleep", lambda _: None)
 
     response = _mock_endpoint(mock_requests).invoke("POST", f"http://{host}:8080/v1/items")
 
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2
-    assert mock_requests.call_args.kwargs["url"] == operation_url
+    assert mock_requests.call_args.kwargs["url"] == f"http://{host}:8080/v1/operations/{_OPERATION_ID}"
 
 
 @pytest.mark.parametrize(
@@ -711,7 +738,7 @@ def test_get_token_exceptions(raise_exception, expected_msg):
             False,
             False,
             1,
-            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {"Retry-After": 20, "Location": _OPERATION_URL, "x-ms-operation-id": _OPERATION_ID},
             {},
         ),
         (
@@ -721,7 +748,7 @@ def test_get_token_exceptions(raise_exception, expected_msg):
             False,
             True,
             2,
-            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {"Retry-After": 20, "Location": _OPERATION_URL, "x-ms-operation-id": _OPERATION_ID},
             {"status": "Running"},
         ),
         (200, "GET", False, True, True, 2, {}, {"status": "Succeeded"}),
@@ -732,7 +759,7 @@ def test_get_token_exceptions(raise_exception, expected_msg):
             False,
             True,
             2,
-            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {"Retry-After": 20, "Location": _OPERATION_URL, "x-ms-operation-id": _OPERATION_ID},
             {"status": "Succeeded"},
         ),
     ],

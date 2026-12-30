@@ -243,14 +243,22 @@ class MockFabricAPIHandler(BaseHTTPRequestHandler):
                 logger.info(f"Operation {operation_id} poll #{poll_count}: synthesizing Running (no poll traces)")
                 return HTTPResponse(
                     status_code=200,
-                    headers={"Content-Type": "application/json", "Location": poll_url},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Location": poll_url,
+                        "x-ms-operation-id": operation_id,
+                    },
                     body={"status": "Running"},
                     timestamp=None,
                 )
             logger.info(f"Operation {operation_id} poll #{poll_count}: synthesizing Succeeded (no poll traces)")
             return HTTPResponse(
                 status_code=200,
-                headers={"Content-Type": "application/json", "Location": f"{poll_url}/result"},
+                headers={
+                    "Content-Type": "application/json",
+                    "Location": f"{poll_url}/result",
+                    "x-ms-operation-id": operation_id,
+                },
                 body={"status": "Succeeded"},
                 timestamp=None,
             )
@@ -266,7 +274,7 @@ class MockFabricAPIHandler(BaseHTTPRequestHandler):
             logger.info(f"Operation {operation_id} poll #{poll_count}: synthesizing Running (no trace found)")
             return HTTPResponse(
                 status_code=200,
-                headers={"Content-Type": "application/json", "Location": poll_url},
+                headers={"Content-Type": "application/json", "Location": poll_url, "x-ms-operation-id": operation_id},
                 body={"status": "Running"},
                 timestamp=None,
             )
@@ -274,7 +282,11 @@ class MockFabricAPIHandler(BaseHTTPRequestHandler):
         logger.info(f"Operation {operation_id} poll #{poll_count}: synthesizing Succeeded (no trace found)")
         return HTTPResponse(
             status_code=200,
-            headers={"Content-Type": "application/json", "Location": f"{poll_url}/result"},
+            headers={
+                "Content-Type": "application/json",
+                "Location": f"{poll_url}/result",
+                "x-ms-operation-id": operation_id,
+            },
             body={"status": "Succeeded"},
             timestamp=None,
         )

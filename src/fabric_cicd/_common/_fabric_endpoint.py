@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Optional
-from urllib.parse import quote, unquote, urljoin
+from urllib.parse import quote, unquote
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -22,7 +22,7 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import _VALID_HOSTNAME_REGEX, split_strict_url, validate_extra_headers
+from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX, split_strict_url, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -31,10 +31,8 @@ _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
 
-# Regional hosts a long-running operation's Location header may point to for polling
-# https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
-# https://learn.microsoft.com/en-us/fabric/security/fabric-allow-list-urls (*.analysis.windows.net)
-_OPERATION_HOST_REGEX = re.compile(r"\Awabi-[a-z0-9-]+-redirect\.analysis\.windows\.net\Z", re.IGNORECASE)
+_OPERATION_ID_REGEX = re.compile(VALID_GUID_REGEX)
+_OPERATION_PATH_REGEX = re.compile(r"/v1/operations/([0-9a-fA-F-]{36})")
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
@@ -275,37 +273,32 @@ def _validate_request_url(url: str) -> None:
         raise ValueError(msg)
 
 
-def _resolve_operation_url(location: str, request_url: str) -> str:
+def _operation_url(response: requests.Response, request_url: str, result: bool) -> str:
     """
-    Resolves the Location of a long-running operation against the URL of the request that returned it.
-    The resolved URL must have the same origin as the request, or be an https URL on a Fabric API host or
-    Fabric service host on the default port. Otherwise polling stops with an error.
+    Builds the URL to poll a long-running operation's state or result from its validated
+    ``x-ms-operation-id`` header, on the origin of the request that returned it.
+    The host of the Location header is never used, so credentials stay on the configured API host.
+    https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
 
     Args:
-        location: The Location header value.
-        request_url: The URL of the request that returned the Location header.
+        response: The response that started or continued the long-running operation.
+        request_url: The URL of the request that returned the response.
+        result: Whether to build the Get Operation Result URL instead of the Get Operation State URL.
 
     Returns:
         str: The absolute URL to poll.
     """
-    try:
-        resolved = urljoin(request_url, location)
-        origin = _url_origin(resolved)
-        if origin == _url_origin(request_url):
-            return resolved
-    except (TypeError, ValueError) as e:
-        msg = f"Long-running operation returned an invalid Location '{location}': {e}."
-        raise ValueError(msg) from e
+    operation_id = response.headers.get("x-ms-operation-id")
+    if operation_id is None and (match := _OPERATION_PATH_REGEX.fullmatch(split_strict_url(request_url).path)):
+        # Polling responses may omit the header; reuse the ID of the operation URL built for the previous request
+        operation_id = match.group(1)
+    if not isinstance(operation_id, str) or not _OPERATION_ID_REGEX.fullmatch(operation_id):
+        msg = f"Long-running operation returned a missing or invalid 'x-ms-operation-id' header: '{operation_id}'."
+        raise ValueError(msg)
 
-    scheme, host, port = origin
-    if scheme == "https" and port == 443 and (_VALID_HOSTNAME_REGEX.match(host) or _OPERATION_HOST_REGEX.match(host)):
-        return resolved
-
-    msg = (
-        f"Long-running operation returned a Location '{location}' outside the origin of the request "
-        f"and the trusted Fabric hosts. Polling was stopped."
-    )
-    raise ValueError(msg)
+    parsed = split_strict_url(request_url)
+    operation_url = f"{parsed.scheme}://{parsed.netloc}/v1/operations/{operation_id}"
+    return f"{operation_url}/result" if result else operation_url
 
 
 def _handle_response(
@@ -398,8 +391,9 @@ def _handle_response(
                 time.sleep(float(os.environ.get(constants.EnvVar.RETRY_DELAY_OVERRIDE_SECONDS.value, 1)))
                 long_running = True
 
+        # The Location header only signals that there is a state or result to fetch; its URL is not followed
         if not exit_loop and url is not None:
-            url = _resolve_operation_url(url, request_url)
+            url = _operation_url(response, request_url, result=not long_running)
 
     # Handle successful responses
     elif response.status_code in {200, 201} or (
