@@ -45,6 +45,11 @@ jobs:
                           pull_number: prNumber
                       });
 
+                      if (!pr.merged || pr.base.ref !== 'main' || !pr.merge_commit_sha) {
+                          core.setFailed(`PR #${prNumber} must be merged into main.`);
+                          return;
+                      }
+
                       console.log(`PR #${prNumber}: ${pr.title}`);
                       console.log(`Merge commit SHA: ${pr.merge_commit_sha}`);
 
@@ -115,13 +120,11 @@ jobs:
                       exit 1
                     fi
                     git fetch origin "$COMMIT_SHA"
-                    CONSTANTS_CONTENT=$(git show "${COMMIT_SHA}:src/fabric_cicd/constants.py")
-                  else
-                    # For pull_request events, use current working directory (HEAD)
-                    CONSTANTS_CONTENT=$(cat src/fabric_cicd/constants.py)
+                    # Tag and release from the merge commit, not the dispatched ref
+                    git checkout --detach "$COMMIT_SHA"
                   fi
 
-                  if ! CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' <<< "$CONSTANTS_CONTENT") ||
+                  if ! CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' src/fabric_cicd/constants.py) ||
                      [[ ! "$CONSTANTS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
                     echo "::error::Expected a single X.Y.Z version in constants.py."
                     exit 1
@@ -146,9 +149,23 @@ jobs:
               run: |
                   echo "Checking tag: $TAG_NAME"
 
+                  LS_REMOTE_STATUS=0
+                  git ls-remote --tags --exit-code origin "refs/tags/$TAG_NAME" > /dev/null || LS_REMOTE_STATUS=$?
+                  if [ "$LS_REMOTE_STATUS" -eq 0 ]; then
+                    git fetch --force origin "refs/tags/$TAG_NAME:refs/tags/$TAG_NAME"
+                  elif [ "$LS_REMOTE_STATUS" -ne 2 ]; then
+                    echo "::error::Could not query remote tag $TAG_NAME."
+                    exit 1
+                  fi
+
                   # Check if tag exists locally or remotely
-                  if git show-ref --verify --quiet "refs/tags/$TAG_NAME" ||
-                     git ls-remote --tags --exit-code origin "refs/tags/$TAG_NAME" > /dev/null; then
+                  if git show-ref --verify --quiet "refs/tags/$TAG_NAME"; then
+                    TAG_COMMIT=$(git rev-parse "refs/tags/$TAG_NAME^{commit}")
+                    HEAD_COMMIT=$(git rev-parse HEAD)
+                    if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+                      echo "::error::Tag $TAG_NAME points to $TAG_COMMIT, expected $HEAD_COMMIT."
+                      exit 1
+                    fi
                     echo "ℹ️ Tag $TAG_NAME already exists, will proceed with existing tag"
                     echo "tag_created=false" >> "$GITHUB_OUTPUT"
                   else
