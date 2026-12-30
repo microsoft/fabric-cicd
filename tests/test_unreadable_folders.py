@@ -69,8 +69,7 @@ def endpoint():
     return RecordingEndpoint()
 
 
-@pytest.fixture
-def workspace(repository, endpoint):
+def create_workspace(repository, endpoint):
     with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=endpoint):
         return FabricWorkspace(
             workspace_id=WORKSPACE_ID,
@@ -78,6 +77,11 @@ def workspace(repository, endpoint):
             item_type_in_scope=["Notebook"],
             token_credential=DummyTokenCredential(),
         )
+
+
+@pytest.fixture
+def workspace(repository, endpoint):
+    return create_workspace(repository, endpoint)
 
 
 @pytest.fixture
@@ -157,3 +161,23 @@ def test_collect_item_files_raises(repository, make_unreadable):
 
     with pytest.raises(ParsingError, match=r"Unable to read folder .*resources': Permission denied"):
         item.collect_item_files()
+
+
+def test_item_name_filter_raises_when_workspace_is_created(repository, endpoint, unreadable_folder, caplog):
+    """The check of an item_name filter reports the folder, not that the item was not found."""
+    (repository / "parameter.yml").write_text(
+        """
+find_replace:
+    - find_value: "hello"
+      replace_value:
+          _ALL_: "goodbye"
+      item_name: "Sales"
+""",
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ParsingError) as error:
+        create_workspace(repository, endpoint)
+
+    assert f"'{unreadable_folder}'" in str(error.value)
+    assert constants.PARAMETER_MSGS["invalid item name"].format("Sales") not in caplog.text
