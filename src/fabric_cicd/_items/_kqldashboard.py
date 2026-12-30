@@ -11,7 +11,7 @@ from fabric_cicd._common._exceptions import ParsingError
 from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher
-from fabric_cicd.constants import ItemType
+from fabric_cicd.constants import DEFAULT_GUID, ItemType
 
 logger = logging.getLogger(__name__)
 
@@ -45,17 +45,26 @@ def replace_cluster_uri(fabric_workspace_obj: FabricWorkspace, file_obj: File) -
     # Create a dictionary from the raw file
     json_content_dict = json.loads(file_obj.contents)
 
-    data_sources = json_content_dict.get("dataSources")
+    data_sources = json_content_dict.get("dataSources") or []
 
     # Get the KQL Database items from the deployed items
     database_items = fabric_workspace_obj.deployed_items.get(ItemType.KQL_DATABASE.value, {})
+
+    # Map logical IDs to KQL Database names, skipping the placeholder used by items via export API
+    database_names = {
+        item.logical_id: item.name
+        for item in fabric_workspace_obj.repository_items.get(ItemType.KQL_DATABASE.value, {}).values()
+        if item.logical_id != DEFAULT_GUID
+    }
 
     for data_source in data_sources:
         if not data_source:
             msg = "No data sources found in the KQL Dashboard item."
             raise ParsingError(msg, logger)
         if data_source.get("clusterUri") == "":
-            database_item_name = data_source.get("name")
+            # The data source name is a display name that can differ from the KQL Database name,
+            # so only rely on it when the KQL Database is not in the repository
+            database_item_name = database_names.get(data_source.get("database"), data_source.get("name"))
             database_item = database_items.get(database_item_name)
 
             if not database_item:
