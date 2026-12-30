@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Optional
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urljoin
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -22,7 +22,7 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import validate_extra_headers
+from fabric_cicd._common._validate_env_vars import _VALID_HOSTNAME_REGEX, split_strict_url, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,12 @@ _RESOURCE_URL = "https://api.fabric.microsoft.com/.default"
 _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
+
+# Fabric service hosts that long-running operations may be redirected to for polling (in addition to the
+# configured API hosts): the regional redirect hosts wabi-<region>-redirect.analysis.windows.net
+_OPERATION_HOST_REGEX = re.compile(r"\Awabi-[a-z0-9-]+-redirect\.analysis\.windows\.net\Z", re.IGNORECASE)
+
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
 
 _HOST_APP_ALLOWLIST_REGEX = re.compile(r"\Ams-fabric-cli/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
@@ -114,10 +120,15 @@ class FabricEndpoint:
 
                 headers.update(extra_headers)
 
+                # Credentials and extra headers are only sent to a validated origin
+                _validate_request_url(url)
+
                 # Extra header values may be sensitive, so they are redacted from traces
                 traced_headers = {k: ("<redacted>" if k in extra_headers else v) for k, v in headers.items()}
                 self.http_tracer.capture_request(method, url, traced_headers, body, files)
-                response = self.requests.request(method=method, url=url, headers=headers, json=body, files=files)
+                response = self.requests.request(
+                    method=method, url=url, headers=headers, json=body, files=files, allow_redirects=False
+                )
                 self.http_tracer.capture_response(response)
 
                 iteration_count += 1
@@ -227,6 +238,75 @@ def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
         page_url = f"{url}{separator}continuationToken={quote(unquote(continuation_token), safe='')}"
 
 
+def _url_origin(url: str) -> tuple[str, str, int]:
+    """
+    Returns the origin (scheme, lowercase host, effective port) of an absolute http(s) URL.
+
+    Raises:
+        ValueError: If the URL is not an unambiguous absolute http(s) URL.
+    """
+    parsed = split_strict_url(url)
+    if parsed.scheme not in ("https", "http"):
+        msg = "URL must use the HTTPS scheme"
+        raise ValueError(msg)
+    if parsed.fragment or "#" in url:
+        msg = "URL must not contain a fragment"
+        raise ValueError(msg)
+    default_port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname, parsed.port or default_port
+
+
+def _validate_request_url(url: str) -> None:
+    """
+    Validates the URL of an authenticated request.
+    The URL must be an unambiguous absolute URL using https (plain http is only allowed for loopback hosts).
+
+    Raises:
+        ValueError: If the URL is not accepted.
+    """
+    try:
+        scheme, host, _ = _url_origin(url)
+    except (TypeError, ValueError) as e:
+        msg = f"Refusing to send request to invalid URL '{url}': {e}."
+        raise ValueError(msg) from e
+    if scheme != "https" and host not in _LOOPBACK_HOSTS:
+        msg = f"Refusing to send request to '{url}': URL must use the HTTPS scheme."
+        raise ValueError(msg)
+
+
+def _resolve_operation_url(location: str, request_url: str) -> str:
+    """
+    Resolves the Location of a long-running operation against the URL of the request that returned it.
+    The resolved URL must have the same origin as the request, or be an https URL on a Fabric API host or
+    Fabric service host on the default port. Otherwise polling stops with an error.
+
+    Args:
+        location: The Location header value.
+        request_url: The URL of the request that returned the Location header.
+
+    Returns:
+        str: The absolute URL to poll.
+    """
+    try:
+        resolved = urljoin(request_url, location)
+        origin = _url_origin(resolved)
+        if origin == _url_origin(request_url):
+            return resolved
+    except (TypeError, ValueError) as e:
+        msg = f"Long-running operation returned an invalid Location '{location}': {e}."
+        raise ValueError(msg) from e
+
+    scheme, host, port = origin
+    if scheme == "https" and port == 443 and (_VALID_HOSTNAME_REGEX.match(host) or _OPERATION_HOST_REGEX.match(host)):
+        return resolved
+
+    msg = (
+        f"Long-running operation returned a Location '{location}' outside the origin of the request "
+        f"and the trusted Fabric hosts. Polling was stopped."
+    )
+    raise ValueError(msg)
+
+
 def _handle_response(
     response: requests.Response,
     method: str,
@@ -258,6 +338,7 @@ def _handle_response(
     # Handle long-running operations
     # https://learn.microsoft.com/en-us/rest/api/fabric/core/long-running-operations/get-operation-result
     if (response.status_code == 200 and long_running) or response.status_code == 202:
+        request_url = url
         url = response.headers.get("Location")
         method = "GET"
         body = "{}"
@@ -315,6 +396,9 @@ def _handle_response(
                 # set, e.g. at runtime, we use normal polling delay of default 1 second.
                 time.sleep(float(os.environ.get(constants.EnvVar.RETRY_DELAY_OVERRIDE_SECONDS.value, 1)))
                 long_running = True
+
+        if not exit_loop and url is not None:
+            url = _resolve_operation_url(url, request_url)
 
     # Handle successful responses
     elif response.status_code in {200, 201} or (
@@ -387,6 +471,11 @@ def _handle_response(
     # Handle unsupported item types
     elif response.status_code == 403 and response.reason == "FeatureNotAvailable":
         msg = f"Item type not supported. Description: {response.reason}"
+        raise Exception(msg)
+
+    # Redirects are not followed so that credentials are only sent to validated URLs
+    elif 300 <= response.status_code < 400:
+        msg = f"Unexpected redirect (HTTP {response.status_code}) calling {method} on '{url}'. Redirects are not followed."
         raise Exception(msg)
 
     # Handle unexpected errors

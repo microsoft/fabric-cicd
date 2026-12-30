@@ -127,6 +127,37 @@ class TestValidateApiUrl:
         result = validate_api_url(url, "test_label")
         assert result == url
 
+    def test_accepts_explicit_default_port(self):
+        assert (
+            validate_api_url("https://api.fabric.microsoft.com:443/", "test_label")
+            == "https://api.fabric.microsoft.com"
+        )
+
+    @pytest.mark.parametrize(
+        ("url", "expected_error"),
+        [
+            # Parsers disagree on the host of URLs combining a backslash and user information
+            ("https://127.0.0.1:8443\\@api.fabric.microsoft.com", "not a valid root URL"),
+            ("https://127.0.0.1\\@api.fabric.microsoft.com", "not a valid root URL"),
+            ("https://user@api.fabric.microsoft.com", "user information"),
+            ("https://user:pass@api.fabric.microsoft.com", "user information"),
+            ("https://api.fabric.microsoft.com:8443", "must not specify a port"),
+            ("https://api.fabric.microsoft.com?x=1", "without query or fragment"),
+            ("https://api.fabric.microsoft.com/?", "without query or fragment"),
+            ("https://api.fabric.microsoft.com#frag", "without query or fragment"),
+            ("https://api.fabric.microsoft.com /", "not a valid root URL"),
+            ("https://api.fabric.microsoft.com\t", "not a valid root URL"),
+            ("https://\u00e9api.fabric.microsoft.com", "not a valid root URL"),
+            ("https://api.fabric.microsoft.com:abc", "not a valid root URL"),
+        ],
+    )
+    def test_rejects_ambiguous_or_non_root_urls(self, url, expected_error):
+        with pytest.raises(InputError, match=expected_error):
+            validate_api_url(url, "test_label")
+
+    def test_rejects_non_ascii_hostname_label(self):
+        assert not _VALID_HOSTNAME_REGEX.match("\u00e9api.fabric.microsoft.com")
+
 
 class TestValidateApiUrlHostname:
     """Tests for the validate_env_var_api_url function (env var wrapper)."""

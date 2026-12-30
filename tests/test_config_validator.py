@@ -655,6 +655,22 @@ class TestConfigValidator:
         assert len(self.validator.errors) == 1
         assert "without path components" in self.validator.errors[0]
 
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://127.0.0.1:8443\\@api.fabric.microsoft.com",
+            "https://user@api.fabric.microsoft.com",
+            "https://api.fabric.microsoft.com:8443",
+            "https://api.fabric.microsoft.com?x=1",
+        ],
+    )
+    def test_validate_constants_dict_url_constant_ambiguous(self, url):
+        """Test _validate_constants_section rejects ambiguous or non-root URL constants."""
+        self.validator._validate_constants_section({"FABRIC_API_ROOT_URL": url})
+
+        assert len(self.validator.errors) == 1
+        assert "FABRIC_API_ROOT_URL" in self.validator.errors[0]
+
     def test_validate_constants_dict_url_constant_valid_powerbi(self):
         """Test _validate_constants_section accepts valid PowerBI URL constant."""
         constants_dict = {"FABRIC_API_ROOT_URL": "https://api.powerbi.com"}

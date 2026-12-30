@@ -62,8 +62,8 @@ def generate_mock_token():
 @pytest.mark.parametrize(
     ("method", "url", "body", "files"),
     [
-        ("GET", "http://example.com", "{}", None),
-        ("POST", "http://example.com", "{}", {"file": "test.txt"}),
+        ("GET", "https://example.com", "{}", None),
+        ("POST", "https://example.com", "{}", {"file": "test.txt"}),
     ],
     ids=["invoke", "invoke_with_files"],
 )
@@ -93,7 +93,7 @@ def test_invoke_token_expired(setup_mocks, monkeypatch):
 
     monkeypatch.setattr("fabric_cicd._common._fabric_endpoint._format_invoke_log", lambda *_, **__: "")
 
-    response = endpoint.invoke("GET", "http://example.com")
+    response = endpoint.invoke("GET", "https://example.com")
 
     assert f"{constants.INDENT}Microsoft Entra token expired. Retrying with refreshed token." in dl.messages
     assert response["status_code"] == 200
@@ -174,7 +174,7 @@ def test_invoke_sends_refreshed_token_in_header(setup_mocks, monkeypatch):
     monkeypatch.setattr("fabric_cicd._common._fabric_endpoint._format_invoke_log", lambda *_, **__: "")
 
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
-    endpoint.invoke("GET", "http://example.com")
+    endpoint.invoke("GET", "https://example.com")
 
     # Second request should use the fresh token
     second_call_headers = mock_requests.call_args_list[1][1]["headers"]
@@ -189,7 +189,7 @@ def test_invoke_exception(setup_mocks):
     mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=9999999999)
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
     with pytest.raises(InvokeError):
-        endpoint.invoke("GET", "http://example.com")
+        endpoint.invoke("GET", "https://example.com")
 
 
 def test_invoke_poll_long_running_false_with_202(setup_mocks):
@@ -197,14 +197,14 @@ def test_invoke_poll_long_running_false_with_202(setup_mocks):
     _, mock_requests = setup_mocks
     mock_requests.return_value = Mock(
         status_code=202,
-        headers={"Content-Type": "application/json", "Location": "http://example.com/status"},
+        headers={"Content-Type": "application/json", "Location": "https://example.com/status"},
         json=Mock(return_value={}),
     )
     mock_token_credential = Mock()
     mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=9999999999)
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
 
-    response = endpoint.invoke("POST", "http://example.com", poll_long_running=False)
+    response = endpoint.invoke("POST", "https://example.com", poll_long_running=False)
 
     # Should exit immediately without polling
     assert response["status_code"] == 202
@@ -219,7 +219,7 @@ def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     mock_requests.side_effect = [
         Mock(
             status_code=202,
-            headers={"Content-Type": "application/json", "Location": "http://example.com/status"},
+            headers={"Content-Type": "application/json", "Location": "https://example.com/status"},
             json=Mock(return_value={}),
             text="{}",
         ),
@@ -238,11 +238,154 @@ def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     # Mock time.sleep to avoid delays in tests
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = endpoint.invoke("POST", "http://example.com", poll_long_running=True)
+    response = endpoint.invoke("POST", "https://example.com", poll_long_running=True)
 
     # Should poll and return final status
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2  # Initial request + polling request
+
+
+def _lro_responses(location):
+    return [
+        Mock(
+            status_code=202,
+            headers={"Content-Type": "application/json", "Location": location},
+            json=Mock(return_value={}),
+            text="{}",
+        ),
+        Mock(
+            status_code=200,
+            headers={"Content-Type": "application/json"},
+            json=Mock(return_value={"status": "Succeeded"}),
+            text='{"status": "Succeeded"}',
+        ),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("location", "expected_poll_url"),
+    [
+        ("/v1/operations/1", "https://api.fabric.microsoft.com/v1/operations/1"),
+        ("https://api.fabric.microsoft.com/v1/operations/1", "https://api.fabric.microsoft.com/v1/operations/1"),
+        (
+            "https://api.fabric.microsoft.com:443/v1/operations/1",
+            "https://api.fabric.microsoft.com:443/v1/operations/1",
+        ),
+        (
+            "https://wabi-us-central-b-primary-redirect.analysis.windows.net/v1/operations/1",
+            "https://wabi-us-central-b-primary-redirect.analysis.windows.net/v1/operations/1",
+        ),
+        ("https://api.powerbi.com/v1/operations/1", "https://api.powerbi.com/v1/operations/1"),
+    ],
+    ids=[
+        "relative",
+        "same_origin",
+        "same_origin_explicit_port",
+        "fabric_service_host",
+        "fabric_api_host",
+    ],
+)
+def test_invoke_polls_trusted_operation_location(setup_mocks, monkeypatch, location, expected_poll_url):
+    """Test long-running operations are polled at same-origin, relative and trusted Fabric host locations."""
+    _, mock_requests = setup_mocks
+    mock_requests.side_effect = _lro_responses(location)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
+
+    assert response["status_code"] == 200
+    assert mock_requests.call_count == 2
+    assert mock_requests.call_args.kwargs["url"] == expected_poll_url
+
+
+@pytest.mark.parametrize(
+    "location",
+    [
+        "https://evil.example.com/v1/operations/1",
+        "http://api.fabric.microsoft.com/v1/operations/1",
+        "https://api.fabric.microsoft.com:8443/v1/operations/1",
+        "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/operations/1",
+        "https://user@api.fabric.microsoft.com/v1/operations/1",
+        "https://api.fabric.microsoft.com.evil.example.com/v1/operations/1",
+        "//evil.example.com/v1/operations/1",
+        "https://evil.analysis.windows.net/v1/operations/1",
+        "https://wabi-evil-redirect.analysis.windows.net.evil.example.com/v1/operations/1",
+        "https://evil.wabi-us-redirect.analysis.windows.net/v1/operations/1",
+        "https://df-example-redirect.analysis.windows.net/v1/operations/1",
+    ],
+    ids=[
+        "other_host",
+        "https_to_http",
+        "other_port",
+        "backslash_userinfo",
+        "userinfo",
+        "suffix_spoof",
+        "scheme_relative",
+        "other_analysis_host",
+        "analysis_suffix_spoof",
+        "analysis_subdomain",
+        "other_df_redirect_host",
+    ],
+)
+def test_invoke_rejects_untrusted_operation_location(setup_mocks, monkeypatch, location):
+    """Test polling stops with an error, without sending a request, when the operation Location is untrusted."""
+    _, mock_requests = setup_mocks
+    mock_requests.side_effect = _lro_responses(location)
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    with pytest.raises(InvokeError, match="Location"):
+        _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
+
+    assert mock_requests.call_count == 1
+
+
+def test_invoke_polls_same_origin_loopback_location(setup_mocks, monkeypatch):
+    """Test a same-origin http Location is polled for a loopback request URL (e.g. local mock servers)."""
+    _, mock_requests = setup_mocks
+    mock_requests.side_effect = _lro_responses("http://127.0.0.1:8080/v1/operations/1")
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    response = _mock_endpoint(mock_requests).invoke("POST", "http://127.0.0.1:8080/v1/items")
+
+    assert response["status_code"] == 200
+    assert mock_requests.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://api.fabric.microsoft.com/v1/workspaces",
+        "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
+        "https://user@api.fabric.microsoft.com/v1/workspaces",
+        "https://api.fabric.microsoft.com/v1/work spaces",
+        "/v1/workspaces",
+    ],
+    ids=["http", "backslash_userinfo", "userinfo", "whitespace", "relative"],
+)
+def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
+    """Test no request (and so no credentials or extra headers) is sent to an invalid URL."""
+    _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "EXTRA_HEADERS", {"x-api-key": "secret-value"})
+
+    with pytest.raises(InvokeError, match="Refusing to send request"):
+        _mock_endpoint(mock_requests).invoke("GET", url)
+
+    mock_requests.assert_not_called()
+
+
+def test_invoke_does_not_follow_redirects(setup_mocks):
+    """Test invoke disables redirects and fails on a 3xx response."""
+    _, mock_requests = setup_mocks
+    endpoint = _mock_endpoint(mock_requests)
+    mock_requests.return_value = Mock(
+        status_code=302, headers={"Location": "https://evil.example.com/", "Content-Type": "text/html"}, text=""
+    )
+
+    with pytest.raises(InvokeError, match="Unexpected redirect"):
+        endpoint.invoke("GET", "https://api.fabric.microsoft.com/v1/workspaces")
+
+    assert mock_requests.call_count == 1
+    assert mock_requests.call_args.kwargs["allow_redirects"] is False
 
 
 def test_invoke_connection_error_retries_then_succeeds(setup_mocks, monkeypatch):
@@ -257,7 +400,7 @@ def test_invoke_connection_error_retries_then_succeeds(setup_mocks, monkeypatch)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
-    response = endpoint.invoke("GET", "http://example.com")
+    response = endpoint.invoke("GET", "https://example.com")
 
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2
@@ -275,7 +418,7 @@ def test_invoke_connection_error_exceeds_max_duration(setup_mocks, monkeypatch):
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
 
     with pytest.raises(InvokeError):
-        endpoint.invoke("GET", "http://example.com", max_duration=0)
+        endpoint.invoke("GET", "https://example.com", max_duration=0)
 
 
 def test_invoke_timeout_retries_then_succeeds(setup_mocks, monkeypatch):
@@ -290,7 +433,7 @@ def test_invoke_timeout_retries_then_succeeds(setup_mocks, monkeypatch):
     monkeypatch.setattr("time.sleep", lambda _: None)
 
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
-    response = endpoint.invoke("GET", "http://example.com")
+    response = endpoint.invoke("GET", "https://example.com")
 
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2
@@ -308,7 +451,7 @@ def test_invoke_timeout_exceeds_max_duration(setup_mocks, monkeypatch):
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
 
     with pytest.raises(InvokeError):
-        endpoint.invoke("GET", "http://example.com", max_duration=0)
+        endpoint.invoke("GET", "https://example.com", max_duration=0)
 
 
 def test_invoke_respects_max_duration(setup_mocks, monkeypatch):
@@ -322,7 +465,7 @@ def test_invoke_respects_max_duration(setup_mocks, monkeypatch):
     endpoint = FabricEndpoint(token_credential=mock_token_credential)
 
     with pytest.raises(InvokeError):
-        endpoint.invoke("GET", "http://example.com", max_duration=0)
+        endpoint.invoke("GET", "https://example.com", max_duration=0)
 
 
 def test_invoke_calls_http_tracer(setup_mocks):
@@ -336,7 +479,7 @@ def test_invoke_calls_http_tracer(setup_mocks):
     mock_tracer = Mock()
 
     endpoint = FabricEndpoint(token_credential=mock_token_credential, http_tracer=mock_tracer)
-    endpoint.invoke("GET", "http://example.com")
+    endpoint.invoke("GET", "https://example.com")
 
     mock_tracer.capture_request.assert_called_once()
     mock_tracer.capture_response.assert_called_once()
@@ -358,7 +501,7 @@ def test_invoke_sends_extra_headers(setup_mocks, monkeypatch):
     monkeypatch.setattr(constants, "EXTRA_HEADERS", {"x-correlation-id": "abc-123"})
     mock_tracer = Mock()
 
-    _mock_endpoint(mock_requests, mock_tracer).invoke("GET", "http://example.com")
+    _mock_endpoint(mock_requests, mock_tracer).invoke("GET", "https://example.com")
 
     sent_headers = mock_requests.call_args.kwargs["headers"]
     assert sent_headers["x-correlation-id"] == "abc-123"
@@ -372,7 +515,7 @@ def test_invoke_without_extra_headers_sends_only_default_headers(setup_mocks):
     """Test invoke sends only the built-in headers when EXTRA_HEADERS is empty."""
     _, mock_requests = setup_mocks
 
-    _mock_endpoint(mock_requests).invoke("GET", "http://example.com")
+    _mock_endpoint(mock_requests).invoke("GET", "https://example.com")
 
     assert set(mock_requests.call_args.kwargs["headers"]) == {"Authorization", "User-Agent", "Content-Type"}
 
@@ -388,7 +531,7 @@ def test_invoke_rejects_invalid_extra_headers(setup_mocks, monkeypatch, extra_he
     monkeypatch.setattr(constants, "EXTRA_HEADERS", extra_headers)
 
     with pytest.raises(InputError):
-        _mock_endpoint(mock_requests).invoke("GET", "http://example.com")
+        _mock_endpoint(mock_requests).invoke("GET", "https://example.com")
 
     mock_requests.assert_not_called()
 
@@ -399,7 +542,7 @@ def test_invoke_rejects_leading_whitespace_header_without_exposing_value(setup_m
     monkeypatch.setattr(constants, "EXTRA_HEADERS", {"x-api-key": " secret-value"})
 
     with pytest.raises(InputError) as exc_info:
-        _mock_endpoint(mock_requests).invoke("GET", "http://example.com")
+        _mock_endpoint(mock_requests).invoke("GET", "https://example.com")
 
     mock_requests.assert_not_called()
     assert "x-api-key" in str(exc_info.value)
@@ -485,7 +628,7 @@ def test_invoke_sets_user_agent_header(setup_mocks, host_app, expected_user_agen
     mock_token_credential = Mock()
     mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=9999999999)
     endpoint = FabricEndpoint(token_credential=mock_token_credential, host_app=host_app)
-    endpoint.invoke("GET", "http://example.com")
+    endpoint.invoke("GET", "https://example.com")
 
     sent_headers = mock_requests.call_args.kwargs["headers"]
     assert sent_headers["User-Agent"] == expected_user_agent
@@ -543,10 +686,37 @@ def test_get_token_exceptions(raise_exception, expected_msg):
     ),
     [
         (200, "POST", False, True, False, 1, {}, {}),
-        (202, "POST", True, False, False, 1, {"Retry-After": 20, "Location": "new"}, {}),
-        (200, "GET", True, False, True, 2, {"Retry-After": 20, "Location": "old"}, {"status": "Running"}),
+        (
+            202,
+            "POST",
+            True,
+            False,
+            False,
+            1,
+            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {},
+        ),
+        (
+            200,
+            "GET",
+            True,
+            False,
+            True,
+            2,
+            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {"status": "Running"},
+        ),
         (200, "GET", False, True, True, 2, {}, {"status": "Succeeded"}),
-        (200, "GET", False, False, True, 2, {"Retry-After": 20, "Location": "old"}, {"status": "Succeeded"}),
+        (
+            200,
+            "GET",
+            False,
+            False,
+            True,
+            2,
+            {"Retry-After": 20, "Location": "https://api.fabric.microsoft.com/v1/operations/1"},
+            {"status": "Succeeded"},
+        ),
     ],
     ids=[
         "success",
@@ -572,7 +742,7 @@ def test_handle_response(
     exit_loop, _method, _url, _body, long_running = _handle_response(
         response=response,
         method=request_method,
-        url="old",
+        url="https://api.fabric.microsoft.com/v1/operations/1",
         body="{}",
         long_running=input_long_running,
         iteration_count=input_iteration_count,
@@ -625,7 +795,7 @@ def test_handle_response_longrunning_exception(exception_match, response_json):
             False,
             {"x-ms-public-api-error-code": "Unauthorized"},
             {},
-            "The executing identity is not authorized to call GET on 'http://example.com'.",
+            "The executing identity is not authorized to call GET on 'https://example.com'.",
             None,
             None,
         ),
@@ -635,7 +805,7 @@ def test_handle_response_longrunning_exception(exception_match, response_json):
             False,
             {"x-ms-public-api-error-code": "PrincipalTypeNotSupported"},
             {},
-            "The executing principal type is not supported to call GET on 'http://example.com'.",
+            "The executing principal type is not supported to call GET on 'https://example.com'.",
             None,
             None,
         ),
@@ -696,7 +866,7 @@ def test_handle_response_exceptions(
         _handle_response(
             response=response,
             method="GET",
-            url="http://example.com",
+            url="https://example.com",
             body="{}",
             long_running=input_long_running,
             iteration_count=input_iteration_count,
@@ -712,7 +882,7 @@ def test_handle_response_feature_not_available():
         _handle_response(
             response=response,
             method="GET",
-            url="http://example.com",
+            url="https://example.com",
             body="{}",
             long_running=False,
             iteration_count=1,
@@ -730,7 +900,7 @@ def test_handle_response_item_display_name_already_in_use(setup_mocks, monkeypat
     dl, _mock_requests = setup_mocks
     monkeypatch.setattr("time.sleep", lambda _: None)
     response = Mock(status_code=400, headers={"x-ms-public-api-error-code": "ItemDisplayNameNotAvailableYet"})
-    _handle_response(response, "GET", "http://example.com", "{}", False, 1, max_duration=300, start_time=time.time())
+    _handle_response(response, "GET", "https://example.com", "{}", False, 1, max_duration=300, start_time=time.time())
     expected = f"{constants.INDENT}Item name is reserved. Checking again in 60 seconds (Attempt 1)..."
     assert dl.messages == [expected]
 
@@ -742,7 +912,7 @@ def test_handle_response_environment_libraries_not_found(setup_mocks):
     exit_loop, _method, _url, _body, long_running = _handle_response(
         response=response,
         method="GET",
-        url="http://example.com",
+        url="https://example.com",
         body="{}",
         long_running=False,
         iteration_count=1,
@@ -809,8 +979,8 @@ def test_handle_retry_no_max_duration(monkeypatch):
 def test_format_invoke_log():
     """Test formatting of the invoke log message."""
     response = Mock(status_code=200, headers={"Content-Type": "application/json"}, json=Mock(return_value={}))
-    log_message = _format_invoke_log(response, "GET", "http://example.com", "{}")
+    log_message = _format_invoke_log(response, "GET", "https://example.com", "{}")
     assert "Method: GET" in log_message
-    assert "URL: http://example.com" in log_message
+    assert "URL: https://example.com" in log_message
     assert "Response Status: 200" in log_message
     assert "Request Body:" in log_message

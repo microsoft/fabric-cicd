@@ -6,7 +6,9 @@
 import logging
 import os
 import re
-from urllib.parse import urlsplit
+from urllib.parse import SplitResult, urlsplit
+
+from urllib3.util import parse_url
 
 from fabric_cicd._common._exceptions import InputError
 
@@ -21,8 +23,16 @@ def is_env_flag_enabled(env_var: str) -> bool:
 
 
 # Define a regular expression for valid hostnames
-# Matches: any subdomain of [<word>]api.fabric.microsoft.com or [<word>]api.powerbi.com
-_VALID_HOSTNAME_REGEX = re.compile(r"^([\w-]+\.)*[\w-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE)
+# Matches: any subdomain of [<label>]api.fabric.microsoft.com or [<label>]api.powerbi.com (ASCII labels only)
+_VALID_HOSTNAME_REGEX = re.compile(
+    r"\A([A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE
+)
+
+# Hostnames made of ASCII labels only
+_DNS_HOSTNAME_REGEX = re.compile(r"\A[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\Z")
+
+# Whitespace, control characters and backslashes are not allowed anywhere in a URL
+_FORBIDDEN_URL_CHARS_REGEX = re.compile(r"[\s\\\x00-\x1f\x7f]")
 
 
 # Regular expression for valid GUIDs with dashes
@@ -52,29 +62,81 @@ _HEADER_VALUE_CONTROL_REGEX = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _HEADER_NAME_REGEX = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 
 
+def split_strict_url(url: str) -> SplitResult:
+    """
+    Splits an absolute URL, rejecting forms that URL parsers may interpret differently.
+    Rejects non-ASCII characters, whitespace, control characters, backslashes, user information,
+    invalid ports and non-DNS hostnames, and requires urllib3 (used by requests) to resolve the
+    same scheme, host and port as ``urllib.parse``.
+
+    Args:
+        url: The URL string to split.
+
+    Returns:
+        SplitResult: The split URL.
+
+    Raises:
+        ValueError: If the URL is not accepted.
+    """
+    if not isinstance(url, str) or not url.isascii() or _FORBIDDEN_URL_CHARS_REGEX.search(url):
+        msg = "URL must contain only printable ASCII characters without whitespace or backslashes"
+        raise ValueError(msg)
+
+    parsed = urlsplit(url)
+    if "@" in parsed.netloc:
+        msg = "URL must not contain user information"
+        raise ValueError(msg)
+
+    port = parsed.port  # Raises ValueError for invalid ports
+    hostname = parsed.hostname or ""
+    if not _DNS_HOSTNAME_REGEX.match(hostname):
+        msg = f"URL has an invalid hostname: '{hostname}'"
+        raise ValueError(msg)
+
+    try:
+        cross_check = parse_url(url)
+    except Exception as e:
+        msg = "URL could not be parsed"
+        raise ValueError(msg) from e
+    if (
+        cross_check.auth is not None
+        or (cross_check.scheme or "").lower() != parsed.scheme.lower()
+        or (cross_check.host or "").lower() != hostname.lower()
+        or cross_check.port != port
+    ):
+        msg = "URL is ambiguous"
+        raise ValueError(msg)
+
+    return parsed
+
+
 def validate_api_url(url: str, label: str) -> str:
     """
-    Validates an API URL string.
-    Validates the value is non-empty, the scheme is https, the hostname matches
-    allowed patterns, and no path components are present.
+    Validates an API root URL string.
+    Validates the value is non-empty, is an unambiguous URL, the scheme is https, the hostname
+    matches allowed patterns, and no user information, port (other than 443), path, query or
+    fragment is present.
 
     Args:
         url: The URL string to validate.
         label: A human-readable label for error messages (e.g., env var name or config key).
 
     Returns:
-        str: The validated URL with trailing slashes removed.
+        str: The validated URL in canonical form (``https://<hostname>``).
     """
     if not url.strip():
         msg = f"'{label}' must resolve to a non-empty string."
         raise InputError(msg, logger)
 
-    # Parse the URL using urlsplit
-    parsed = urlsplit(url)
-
-    if parsed.scheme != "https":
+    if not url.lower().startswith("https://"):
         msg = f"Invalid or missing scheme in '{label}': '{url}'. URL must use HTTPS scheme."
         raise InputError(msg, logger)
+
+    try:
+        parsed = split_strict_url(url)
+    except ValueError as e:
+        msg = f"'{label}' is not a valid root URL: {e}."
+        raise InputError(msg, logger) from e
 
     hostname = parsed.hostname or ""
 
@@ -82,11 +144,19 @@ def validate_api_url(url: str, label: str) -> str:
         msg = f"'{label}' has invalid hostname: {hostname}"
         raise InputError(msg, logger)
 
+    if parsed.port not in (None, 443):
+        msg = f"'{label}' must not specify a port. Got port: {parsed.port}"
+        raise InputError(msg, logger)
+
     if parsed.path and parsed.path not in ("", "/"):
         msg = f"'{label}' should be a root URL without path components. Got path: '{parsed.path}'"
         raise InputError(msg, logger)
 
-    return url.rstrip("/")
+    if "?" in url or "#" in url:
+        msg = f"'{label}' should be a root URL without query or fragment components."
+        raise InputError(msg, logger)
+
+    return f"https://{hostname}"
 
 
 def validate_env_var_api_url(env_var_name: str, default_value: str) -> str:
