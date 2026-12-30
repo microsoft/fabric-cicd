@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fabric_cicd import constants
+from fabric_cicd._common._fabric_endpoint import _validate_request_url
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._lakehouse import LakehousePublisher
 from fabric_cicd._items._shortcuts import ShortcutPublisher
@@ -431,3 +432,31 @@ def test_publish_all_marks_excluded_items_skip_publish():
 
     # Shortcuts must only be published for lh_bronze (has guid); never for lh_silver
     assert shortcut_published_guids == ["bronze-guid"]
+
+
+def test_unpublish_shortcuts_percent_encodes_paths(mock_fabric_workspace, mock_item):
+    """Orphan shortcut paths with spaces or non-ASCII characters are percent-encoded before DELETE."""
+    publisher = ShortcutPublisher(mock_fabric_workspace, mock_item)
+
+    publisher._unpublish_shortcuts(["Files/Sales Data", "Files/café", "Tables/plain"])
+
+    base = "https://api.fabric.microsoft.com/v1/items/test-lakehouse-guid/shortcuts"
+    delete_urls = [
+        call.kwargs["url"]
+        for call in mock_fabric_workspace.endpoint.invoke.call_args_list
+        if call.kwargs.get("method") == "DELETE"
+    ]
+    assert delete_urls == [
+        f"{base}/Files/Sales%20Data",
+        f"{base}/Files/caf%C3%A9",
+        f"{base}/Tables/plain",
+    ]
+    for url in delete_urls:
+        _validate_request_url(url)
+
+
+@pytest.mark.parametrize("raw_path", ["Files/Sales Data", "Files/café"])
+def test_raw_shortcut_paths_still_fail_strict_validation(raw_path):
+    """Strict request validation still rejects unencoded shortcut paths."""
+    with pytest.raises(ValueError, match="URL"):
+        _validate_request_url(f"https://api.fabric.microsoft.com/v1/items/guid/shortcuts/{raw_path}")

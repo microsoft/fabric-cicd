@@ -66,8 +66,9 @@ def split_strict_url(url: str) -> SplitResult:
     """
     Splits an absolute URL, rejecting forms that URL parsers may interpret differently.
     Rejects non-ASCII characters, whitespace, control characters, backslashes, user information,
-    invalid ports and non-DNS hostnames, and requires urllib3 (used by requests) to resolve the
-    same scheme, host and port as ``urllib.parse``.
+    and invalid ports. Accepts ASCII DNS-style hostnames and bracketed IPv6 literals without
+    a zone ID, and requires urllib3 (used by requests) to resolve the same scheme, host and port
+    as ``urllib.parse``.
 
     Args:
         url: The URL string to split.
@@ -89,7 +90,8 @@ def split_strict_url(url: str) -> SplitResult:
 
     port = parsed.port  # Raises ValueError for invalid ports
     hostname = parsed.hostname or ""
-    if not _DNS_HOSTNAME_REGEX.match(hostname):
+    is_ipv6_literal = parsed.netloc.startswith("[") and ":" in hostname and "%" not in hostname
+    if not is_ipv6_literal and not _DNS_HOSTNAME_REGEX.match(hostname):
         msg = f"URL has an invalid hostname: '{hostname}'"
         raise ValueError(msg)
 
@@ -98,10 +100,12 @@ def split_strict_url(url: str) -> SplitResult:
     except Exception as e:
         msg = "URL could not be parsed"
         raise ValueError(msg) from e
+    # urllib3 retains the brackets that urlsplit strips from IPv6 literals
+    expected_host = f"[{hostname}]" if is_ipv6_literal else hostname
     if (
         cross_check.auth is not None
         or (cross_check.scheme or "").lower() != parsed.scheme.lower()
-        or (cross_check.host or "").lower() != hostname.lower()
+        or (cross_check.host or "").lower() != expected_host.lower()
         or cross_check.port != port
     ):
         msg = "URL is ambiguous"

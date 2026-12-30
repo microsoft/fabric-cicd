@@ -64,8 +64,9 @@ def generate_mock_token():
     [
         ("GET", "https://example.com", "{}", None),
         ("POST", "https://example.com", "{}", {"file": "test.txt"}),
+        ("GET", "https://[2001:DB8::1]:8443/v1/items", "{}", None),
     ],
-    ids=["invoke", "invoke_with_files"],
+    ids=["invoke", "invoke_with_files", "ipv6"],
 )
 def test_invoke(setup_mocks, method, url, body, files):
     """Test FabricEndpoint invoke method success + with optional files."""
@@ -304,6 +305,7 @@ def test_invoke_polls_trusted_operation_location(setup_mocks, monkeypatch, locat
         "https://evil.example.com/v1/operations/1",
         "http://api.fabric.microsoft.com/v1/operations/1",
         "https://api.fabric.microsoft.com:8443/v1/operations/1",
+        "https://api.fabric.microsoft.com:0/v1/operations/1",
         "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/operations/1",
         "https://user@api.fabric.microsoft.com/v1/operations/1",
         "https://api.fabric.microsoft.com.evil.example.com/v1/operations/1",
@@ -317,6 +319,7 @@ def test_invoke_polls_trusted_operation_location(setup_mocks, monkeypatch, locat
         "other_host",
         "https_to_http",
         "other_port",
+        "port_zero",
         "backslash_userinfo",
         "userinfo",
         "suffix_spoof",
@@ -339,28 +342,43 @@ def test_invoke_rejects_untrusted_operation_location(setup_mocks, monkeypatch, l
     assert mock_requests.call_count == 1
 
 
-def test_invoke_polls_same_origin_loopback_location(setup_mocks, monkeypatch):
+@pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"], ids=["ipv4", "ipv6"])
+def test_invoke_polls_same_origin_loopback_location(setup_mocks, monkeypatch, host):
     """Test a same-origin http Location is polled for a loopback request URL (e.g. local mock servers)."""
     _, mock_requests = setup_mocks
-    mock_requests.side_effect = _lro_responses("http://127.0.0.1:8080/v1/operations/1")
+    operation_url = f"http://{host}:8080/v1/operations/1"
+    mock_requests.side_effect = _lro_responses(operation_url)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = _mock_endpoint(mock_requests).invoke("POST", "http://127.0.0.1:8080/v1/items")
+    response = _mock_endpoint(mock_requests).invoke("POST", f"http://{host}:8080/v1/items")
 
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2
+    assert mock_requests.call_args.kwargs["url"] == operation_url
 
 
 @pytest.mark.parametrize(
     "url",
     [
         "http://api.fabric.microsoft.com/v1/workspaces",
+        "http://[2001:db8::1]/v1/workspaces",
+        "https://[fe80::1%25eth0]/v1/workspaces",
+        "https://2001:db8::1/v1/workspaces",
         "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
         "https://user@api.fabric.microsoft.com/v1/workspaces",
         "https://api.fabric.microsoft.com/v1/work spaces",
         "/v1/workspaces",
     ],
-    ids=["http", "backslash_userinfo", "userinfo", "whitespace", "relative"],
+    ids=[
+        "http",
+        "non_loopback_ipv6_http",
+        "scoped_ipv6",
+        "unbracketed_ipv6",
+        "backslash_userinfo",
+        "userinfo",
+        "whitespace",
+        "relative",
+    ],
 )
 def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
     """Test no request (and so no credentials or extra headers) is sent to an invalid URL."""

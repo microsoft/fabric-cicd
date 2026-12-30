@@ -31,11 +31,12 @@ _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
 
-# Fabric service hosts that long-running operations may be redirected to for polling (in addition to the
-# configured API hosts): the regional redirect hosts wabi-<region>-redirect.analysis.windows.net
+# Regional hosts a long-running operation's Location header may point to for polling
+# https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
+# https://learn.microsoft.com/en-us/fabric/security/fabric-allow-list-urls (*.analysis.windows.net)
 _OPERATION_HOST_REGEX = re.compile(r"\Awabi-[a-z0-9-]+-redirect\.analysis\.windows\.net\Z", re.IGNORECASE)
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
+_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _HOST_APP_ALLOWLIST_REGEX = re.compile(r"\Ams-fabric-cli/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
@@ -253,7 +254,7 @@ def _url_origin(url: str) -> tuple[str, str, int]:
         msg = "URL must not contain a fragment"
         raise ValueError(msg)
     default_port = 443 if parsed.scheme == "https" else 80
-    return parsed.scheme, parsed.hostname, parsed.port or default_port
+    return parsed.scheme, parsed.hostname, default_port if parsed.port is None else parsed.port
 
 
 def _validate_request_url(url: str) -> None:

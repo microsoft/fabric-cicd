@@ -114,9 +114,10 @@ class TestValidateApiUrl:
         with pytest.raises(InputError, match="HTTPS scheme"):
             validate_api_url("http://api.fabric.microsoft.com", "test_label")
 
-    def test_rejects_invalid_hostname(self):
+    @pytest.mark.parametrize("url", ["https://evil.com", "https://[::1]"], ids=["non_fabric_domain", "ipv6_literal"])
+    def test_rejects_invalid_hostname(self, url):
         with pytest.raises(InputError, match="invalid hostname"):
-            validate_api_url("https://evil.com", "test_label")
+            validate_api_url(url, "test_label")
 
     def test_rejects_path_components(self):
         with pytest.raises(InputError, match="root URL without path components"):
