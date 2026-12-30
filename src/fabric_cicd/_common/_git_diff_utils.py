@@ -9,6 +9,8 @@ import subprocess
 from pathlib import Path
 from typing import Optional
 
+from fabric_cicd._common._path_utils import is_within_root
+
 logger = logging.getLogger(__name__)
 
 
@@ -26,7 +28,7 @@ def _find_platform_item(file_path: Path, repo_root: Path) -> Optional[tuple[str,
     current = file_path.parent
     while True:
         platform_file = current / ".platform"
-        if platform_file.exists():
+        if platform_file.exists() and is_within_root(platform_file, repo_root):
             try:
                 data = json.loads(platform_file.read_text(encoding="utf-8"))
                 metadata = data.get("metadata", {})

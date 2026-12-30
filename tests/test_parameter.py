@@ -2066,7 +2066,8 @@ def test_nested_template_prevention(tmp_path):
 
 def test_template_path_resolution(tmp_path):
     """Test that template files are resolved relative to the parameter file location."""
-    # Setup repository structure
+    # Setup repository structure; tmp_path is the git root so sibling directories are allowed
+    (tmp_path / ".git").mkdir()
     repo_dir = tmp_path / "repo"
     repo_dir.mkdir()
 
@@ -2079,8 +2080,7 @@ def test_template_path_resolution(tmp_path):
     base_content = """
     extend:
       - normal.yml          # Same directory
-      - ../shared/shared.yml  # Outside repo (should work now)
-      - /absolute/path.yml   # Absolute path that doesn't exist (should fail)
+      - ../shared/shared.yml  # Outside repository directory but inside the same git repository
       - nonexistent.yml      # File doesn't exist (should fail)
     find_replace:
       - find_value: "base-id"
@@ -2130,7 +2130,6 @@ def test_missing_template_files(tmp_path):
     extend:
       - existing.yml
       - missing.yml
-      - /absolute/missing.yml
     find_replace:
       - find_value: "base-id"
         replace_value:
@@ -3673,3 +3672,110 @@ key_value_replace:
             environment="PPE",
         )
         assert param._search_dynamic_replacement_item_variables_in_parameter_file() is False
+
+
+def test_template_traversal_outside_root_fails_load(tmp_path):
+    """Template paths that resolve outside of the allowed root fail the parameter load instead of partially merging."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "inside.yml").write_text("""
+find_replace:
+  - find_value: "inside-id"
+    replace_value:
+      DEV: "dev-inside"
+""")
+    (tmp_path / "outside.yml").write_text("""
+find_replace:
+  - find_value: "outside-id"
+    replace_value:
+      DEV: "dev-outside"
+""")
+    (repo_dir / "parameter.yml").write_text("""
+extend:
+  - inside.yml
+  - ../outside.yml
+find_replace:
+  - find_value: "base-id"
+    replace_value:
+      DEV: "dev-base"
+""")
+
+    param = Parameter(repository_directory=repo_dir, item_type_in_scope=["Notebook"], environment="DEV")
+
+    assert param.environment_parameter == {}
+    assert "outside of the allowed directory" in param.LOAD_ERROR_MSG
+    assert param._validate_parameter_file() is False
+
+
+def test_template_symlink_outside_root_fails_load(tmp_path):
+    """Template files that are symlinks resolving outside of the allowed root are not read."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    outside_file = tmp_path / "outside.yml"
+    outside_file.write_text("find_replace: []")
+    try:
+        (repo_dir / "linked.yml").symlink_to(outside_file)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"Symlink creation not supported in this environment: {e}")
+    (repo_dir / "parameter.yml").write_text("""
+extend:
+  - linked.yml
+find_replace:
+  - find_value: "base-id"
+    replace_value:
+      DEV: "dev-base"
+""")
+
+    param = Parameter(repository_directory=repo_dir, item_type_in_scope=["Notebook"], environment="DEV")
+
+    assert param.environment_parameter == {}
+    assert "outside of the allowed directory" in param.LOAD_ERROR_MSG
+
+
+def test_parameter_file_path_outside_root_is_rejected(tmp_path):
+    """A parameter file path outside of the allowed root is not read and fails validation."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    outside_file = tmp_path / "outside.yml"
+    outside_file.write_text("""
+find_replace:
+  - find_value: "outside-id"
+    replace_value:
+      DEV: "dev-outside"
+""")
+
+    param = Parameter(
+        repository_directory=repo_dir,
+        item_type_in_scope=["Notebook"],
+        environment="DEV",
+        parameter_file_path="../outside.yml",
+    )
+
+    assert param.environment_parameter == {}
+    assert "outside of the allowed directory" in param.PATH_ERROR_MSG
+    assert param._validate_parameter_file() is False
+
+
+def test_parameter_file_path_in_same_git_repo_is_allowed(tmp_path):
+    """A parameter file in a sibling directory of the same git repository is loaded."""
+    (tmp_path / ".git").mkdir()
+    repo_dir = tmp_path / "workspace"
+    repo_dir.mkdir()
+    param_dir = tmp_path / "parameters"
+    param_dir.mkdir()
+    (param_dir / "parameter.yml").write_text("""
+find_replace:
+  - find_value: "sibling-id"
+    replace_value:
+      DEV: "dev-sibling"
+""")
+
+    param = Parameter(
+        repository_directory=repo_dir,
+        item_type_in_scope=["Notebook"],
+        environment="DEV",
+        parameter_file_path=str(param_dir / "parameter.yml"),
+    )
+
+    assert param.PATH_ERROR_MSG == ""
+    assert param.environment_parameter["find_replace"][0]["find_value"] == "sibling-id"

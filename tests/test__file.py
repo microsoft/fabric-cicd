@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from fabric_cicd._common._exceptions import InputError
 from fabric_cicd._common._file import File
 
 SAMPLE_IMAGE_DATA = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
@@ -90,3 +91,41 @@ def test_file_text_special_characters(tmp_path):
         "payload": expected_payload,
         "payloadType": "InlineBase64",
     }
+
+
+def _symlink_or_skip(link: Path, target: Path) -> None:
+    try:
+        link.symlink_to(target)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"Symlink creation not supported in this environment: {e}")
+
+
+def test_file_rejects_path_outside_item(tmp_path):
+    item_path = tmp_path / "workspace/ABC.Notebook"
+    item_path.mkdir(parents=True)
+    (tmp_path / "outside.txt").write_text("outside")
+    with pytest.raises(InputError, match="outside of the item directory"):
+        File(item_path=item_path, file_path=item_path / ".." / ".." / "outside.txt")
+
+
+def test_file_rejects_symlink_outside_item(tmp_path):
+    item_path = tmp_path / "workspace/ABC.Notebook"
+    item_path.mkdir(parents=True)
+    outside_file = tmp_path / "outside.txt"
+    outside_file.write_text("outside")
+    link = item_path / "linked.txt"
+    _symlink_or_skip(link, outside_file)
+    with pytest.raises(InputError, match="outside of the item directory"):
+        File(item_path=item_path, file_path=link)
+
+
+def test_file_allows_symlink_inside_item(tmp_path):
+    item_path = tmp_path / "workspace/ABC.Notebook"
+    (item_path / "definition").mkdir(parents=True)
+    target = item_path / "definition/real.txt"
+    target.write_text(SAMPLE_TEXT_DATA)
+    link = item_path / "linked.txt"
+    _symlink_or_skip(link, target)
+    file_obj = File(item_path=item_path, file_path=link)
+    assert file_obj.contents == SAMPLE_TEXT_DATA
+    assert file_obj.relative_path == "linked.txt"

@@ -13,7 +13,8 @@ from typing import ClassVar, Optional
 import yaml
 
 import fabric_cicd.constants as constants
-from fabric_cicd._common._exceptions import ParsingError
+from fabric_cicd._common._exceptions import ParameterFileError, ParsingError
+from fabric_cicd._common._path_utils import find_git_root, is_within_root, resolve_within_root
 from fabric_cicd._parameter._utils import (
     is_valid_structure,
     parse_dynamic_variable,
@@ -87,11 +88,22 @@ class Parameter:
         self.environment = environment
         self.parameter_file_name = parameter_file_name
         self.parameter_file_path = parameter_file_path
+        # Directory that the parameter file and any templates must resolve within
+        self.parameter_root: Optional[Path] = None
+        self.PATH_ERROR_MSG = ""
 
         self._set_parameter_file_path()
         self._refresh_parameter_file()
 
     # region Parameter File Setup
+
+    def _get_parameter_root(self) -> Path:
+        """
+        Return the directory that parameter files must stay within: the git repository containing
+        the repository directory if there is one, otherwise the repository directory itself.
+        """
+        repository_directory = Path(self.repository_directory)
+        return find_git_root(repository_directory) or repository_directory.resolve()
 
     def _set_parameter_file_path(self) -> None:
         """Set the parameter file path based on the provided path or default name."""
@@ -133,6 +145,14 @@ class Parameter:
                 self.parameter_file_path = Path(self.repository_directory, self.parameter_file_name).resolve()
                 logger.debug(constants.PARAMETER_MSGS["using_default_param_file_path"].format(self.parameter_file_path))
 
+            # Ensure the parameter file does not resolve outside of the allowed root
+            self.parameter_root = self._get_parameter_root()
+            if not is_within_root(self.parameter_file_path, self.parameter_root):
+                self.PATH_ERROR_MSG = constants.PARAMETER_MSGS["param_path_outside_root"].format(
+                    self.parameter_file_path, self.parameter_root
+                )
+                logger.error(self.PATH_ERROR_MSG)
+
         except Exception as e:
             logger.error(f"Unexpected error setting parameter file path: {e}")
             self.parameter_file_path = None
@@ -140,6 +160,10 @@ class Parameter:
     def _refresh_parameter_file(self) -> None:
         """Load parameters if file is present."""
         self.environment_parameter = {}
+
+        # Do not read a parameter file that resolves outside of the allowed root
+        if self.PATH_ERROR_MSG:
+            return
 
         # Only proceed if the parameter file exists
         if self._validate_parameter_file_exists():
@@ -172,14 +196,18 @@ class Parameter:
 
         # Step 3: Process each template file
         for param_file in template_files:
+            # Reject templates that resolve outside of the allowed root before reading them;
+            # this fails the whole parameter load rather than producing a partial merge
+            template_path = resolve_within_root(param_file_dir / str(param_file), self.parameter_root)
+            if template_path is None:
+                msg = constants.PARAMETER_MSGS["template_path_outside_root"].format(param_file, self.parameter_root)
+                raise ParameterFileError(msg, logger)
+
             try:
                 # Check if this template file has been already processed to prevent duplication
                 if param_file in processed_templates:
                     logger.warning(f"Skipping duplicate template parameter file reference: {param_file}")
                     continue
-
-                # Step a: Resolve the path relative to the main parameter file's directory
-                template_path = (param_file_dir / str(param_file)).resolve()
 
                 # Check if the template file exists
                 if not template_path.is_file():
@@ -325,11 +353,18 @@ class Parameter:
         except (UnicodeDecodeError, yaml.YAMLError) as e:
             self.LOAD_ERROR_MSG = constants.PARAMETER_MSGS["invalid load"].format(e)
             return False, parameter_dict
+        except ParameterFileError as e:
+            self.LOAD_ERROR_MSG = str(e)
+            logger.error(self.LOAD_ERROR_MSG)
+            return False, {}
 
     def _validate_parameter_load(self) -> tuple[bool, str]:
         """Validate the parameter file load."""
         if self.parameter_file_path is None:
             return False, "not set"
+
+        if self.PATH_ERROR_MSG:
+            return False, self.PATH_ERROR_MSG
 
         if not self.environment_parameter:
             # Check if the file exists
@@ -1014,6 +1049,9 @@ class Parameter:
             # valid item directory with .platform file within
             if ".platform" in files:
                 item_metadata_path = Path(directory, ".platform")
+                if not is_within_root(item_metadata_path, self.repository_directory):
+                    logger.debug(f"Skipping {item_metadata_path} as it resolves outside of the repository directory")
+                    continue
                 with Path.open(item_metadata_path, encoding="utf-8") as file:
                     item_metadata = json.load(file)
                 # Ensure required metadata fields are present

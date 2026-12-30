@@ -2792,3 +2792,109 @@ def test_api_root_url_snapshot_is_not_retargeted_by_second_configure_call(
     # workspace_a should still use fqdn_a, not fqdn_b
     assert workspace_a._api_root_url == expected_fqdn_a
     assert workspace_a.base_api_url.startswith(expected_fqdn_a)
+
+
+def _symlink_or_skip(link: Path, target: Path, target_is_directory: bool = False) -> None:
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"Symlink creation not supported in this environment: {e}")
+
+
+def _write_notebook_item(item_dir: Path, logical_id: str = "path-containment-logical-id") -> None:
+    item_dir.mkdir(parents=True, exist_ok=True)
+    metadata_content = {
+        "metadata": {"type": "Notebook", "displayName": item_dir.stem},
+        "config": {"logicalId": logical_id},
+    }
+    (item_dir / ".platform").write_text(json.dumps(metadata_content), encoding="utf-8")
+    (item_dir / "notebook-content.py").write_text("print('hello')", encoding="utf-8")
+
+
+def test_refresh_repository_items_rejects_file_symlink_outside_item(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """An item file that is a symlink resolving outside of the item directory aborts item discovery."""
+    from fabric_cicd._common._exceptions import InputError
+
+    repo_dir = temp_workspace_dir / "repo"
+    item_dir = repo_dir / "Linked.Notebook"
+    _write_notebook_item(item_dir)
+    outside_file = temp_workspace_dir / "outside.txt"
+    outside_file.write_text("outside", encoding="utf-8")
+    _symlink_or_skip(item_dir / "linked.txt", outside_file)
+
+    with pytest.raises(InputError, match="outside of the item directory"):
+        patched_fabric_workspace(workspace_id=valid_workspace_id, repository_directory=str(repo_dir))
+
+
+def test_refresh_repository_items_rejects_platform_symlink_outside_item(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """A .platform file that is a symlink resolving outside of its item directory is not read."""
+    from fabric_cicd._common._exceptions import InputError
+
+    repo_dir = temp_workspace_dir / "repo"
+    item_dir = repo_dir / "Linked.Notebook"
+    item_dir.mkdir(parents=True)
+    (item_dir / "notebook-content.py").write_text("print('hello')", encoding="utf-8")
+    outside_platform = temp_workspace_dir / "outside.platform"
+    outside_platform.write_text(
+        json.dumps({"metadata": {"type": "Notebook", "displayName": "Linked"}, "config": {"logicalId": "abc"}}),
+        encoding="utf-8",
+    )
+    _symlink_or_skip(item_dir / ".platform", outside_platform)
+
+    with pytest.raises(InputError, match="outside of its item directory"):
+        patched_fabric_workspace(workspace_id=valid_workspace_id, repository_directory=str(repo_dir))
+
+
+def test_refresh_repository_items_allows_symlink_inside_item(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """Symlinks that resolve within the item directory continue to be collected."""
+    repo_dir = temp_workspace_dir / "repo"
+    item_dir = repo_dir / "Linked.Notebook"
+    _write_notebook_item(item_dir)
+    _symlink_or_skip(item_dir / "linked.py", item_dir / "notebook-content.py")
+
+    workspace = patched_fabric_workspace(workspace_id=valid_workspace_id, repository_directory=str(repo_dir))
+
+    item = workspace.repository_items["Notebook"]["Linked"]
+    relative_paths = {file.relative_path for file in item.item_files}
+    assert relative_paths == {".platform", "notebook-content.py", "linked.py"}
+
+
+def test_refresh_repository_items_ignores_directory_symlink_outside_repository(
+    temp_workspace_dir, patched_fabric_workspace, valid_workspace_id
+):
+    """Item directories reached through a directory symlink pointing outside the repository are not discovered."""
+    repo_dir = temp_workspace_dir / "repo"
+    _write_notebook_item(repo_dir / "Inside.Notebook", logical_id="inside-logical-id")
+    outside_item = temp_workspace_dir / "outside" / "Outside.Notebook"
+    _write_notebook_item(outside_item, logical_id="outside-logical-id")
+    _symlink_or_skip(repo_dir / "Outside.Notebook", outside_item, target_is_directory=True)
+
+    workspace = patched_fabric_workspace(workspace_id=valid_workspace_id, repository_directory=str(repo_dir))
+
+    assert set(workspace.repository_items["Notebook"]) == {"Inside"}
+
+
+def test_set_publish_order_rejects_dependency_file_symlink_outside_item(temp_workspace_dir):
+    """A dependency file that is a symlink resolving outside of its item directory is not read."""
+    from fabric_cicd._common._exceptions import InputError
+    from fabric_cicd._items._datapipeline import find_referenced_datapipelines
+    from fabric_cicd._items._manage_dependencies import set_publish_order
+
+    item_dir = temp_workspace_dir / "repo" / "A.DataPipeline"
+    item_dir.mkdir(parents=True)
+    outside_file = temp_workspace_dir / "outside.json"
+    outside_file.write_text("{}", encoding="utf-8")
+    _symlink_or_skip(item_dir / "pipeline-content.json", outside_file)
+
+    workspace = MagicMock()
+    workspace.repository_items = {
+        "DataPipeline": {"A": Item(type="DataPipeline", name="A", description="", guid="", path=item_dir)}
+    }
+    with pytest.raises(InputError, match="outside of its item directory"):
+        set_publish_order(workspace, "DataPipeline", find_referenced_datapipelines)

@@ -30,6 +30,7 @@ from fabric_cicd._common._exceptions import (
 from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
+from fabric_cicd._common._path_utils import is_within_root
 from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
@@ -416,11 +417,18 @@ class FabricWorkspace:
         visited_logical_ids = set()  # Track visited logical IDs to avoid duplicates
         item_paths = {}  # Track item paths by (type, name) to find duplicates
 
-        for root, _dirs, files in os.walk(self.repository_directory):
+        for root, _dirs, files in os.walk(self.repository_directory, followlinks=False):
             directory = Path(root)
             # valid item directory with .platform file within
             if ".platform" in files:
                 item_metadata_path = directory / ".platform"
+
+                if not is_within_root(directory, self.repository_directory):
+                    msg = f"Item directory '{directory}' resolves to a location outside of the repository directory"
+                    raise InputError(msg, logger)
+                if not is_within_root(item_metadata_path, directory):
+                    msg = f"{item_metadata_path} resolves to a location outside of its item directory"
+                    raise InputError(msg, logger)
 
                 # Print a warning and skip directory if empty
                 if not any(directory.iterdir()):
@@ -1166,8 +1174,9 @@ class FabricWorkspace:
         root_path = Path(self.repository_directory)
         folder_hierarchy = {}
 
-        # Collect all folders that directly contain a .platform file (single traversal)
-        platform_folders = set(p.parent for p in root_path.rglob(".platform"))
+        # Collect all folders that directly contain a .platform file (single traversal),
+        # ignoring any that resolve outside of the repository directory
+        platform_folders = set(p.parent for p in root_path.rglob(".platform") if is_within_root(p.parent, root_path))
 
         # A folder is included if it is a strict ancestor (under the repository root) of at least
         # one platform folder, excluding platform folders themselves and ".children" containers.

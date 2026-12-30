@@ -48,7 +48,7 @@ class Item:
     def collect_item_files(self) -> None:
         """Collect all files in the item path."""
         self.item_files = []
-        for root, _dirs, files in os.walk(self.path):
+        for root, _dirs, files in os.walk(self.path, followlinks=False):
             for file in files:
                 full_path = Path(root, file)
                 self.item_files.append(File(self.path, full_path))
