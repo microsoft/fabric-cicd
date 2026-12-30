@@ -60,12 +60,23 @@ jobs:
                   git fetch --no-tags --prune --depth=1 origin +refs/heads/gh-pages:refs/remotes/origin/gh-pages
                   uv sync
 
-                  echo "Deploying docs for version: $VERSION"
-
-                  uv run mike deploy \
-                    --update-aliases \
-                    --branch gh-pages \
-                    --push \
-                    "$VERSION" \
-                    latest
-                  uv run mike set-default --push latest
+                  git fetch --tags --force origin
+                  HIGHEST_TAG_VERSION=$(git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
+                  if [ -z "$HIGHEST_TAG_VERSION" ] ||
+                     [ "$(printf '%s\n%s\n' "$HIGHEST_TAG_VERSION" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+                    echo "Deploying docs for version: $VERSION (latest)"
+                    uv run mike deploy \
+                      --update-aliases \
+                      --branch gh-pages \
+                      --push \
+                      "$VERSION" \
+                      latest
+                    uv run mike set-default --push latest
+                  else
+                    # Backfilled older release: keep `latest` on v$HIGHEST_TAG_VERSION
+                    echo "Deploying docs for version: $VERSION (latest stays $HIGHEST_TAG_VERSION)"
+                    uv run mike deploy \
+                      --branch gh-pages \
+                      --push \
+                      "$VERSION"
+                  fi
