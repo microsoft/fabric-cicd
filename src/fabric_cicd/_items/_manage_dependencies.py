@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from fabric_cicd import FabricWorkspace, constants
-from fabric_cicd._common._exceptions import ParsingError
+from fabric_cicd._common._exceptions import FileTypeError, ParsingError
 
 logger = logging.getLogger(__name__)
 
@@ -36,8 +36,12 @@ def set_publish_order(
     file_name = constants.ITEM_TYPE_TO_FILE[item_type]
 
     for item_name, item_details in items.items():
-        with Path(item_details.path, file_name).open(encoding="utf-8") as f:
-            raw_file = f.read()
+        file_path = Path(item_details.path, file_name)
+        try:
+            raw_file = file_path.read_text(encoding="utf-8")
+        except UnicodeDecodeError as e:
+            msg = f"Unable to read file '{file_path}' as UTF-8 text: {e}"
+            raise FileTypeError(msg, logger) from e
 
         # If the file is a JSON, load as dict; otherwise, keep as the raw file
         item_content = json.loads(raw_file) if file_name.endswith(".json") else raw_file

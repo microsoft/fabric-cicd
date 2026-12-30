@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix text files that are not UTF-8 being published as empty files. The deployment now stops with an error that names the file when its contents are first used
+time: 2026-12-30T19:00:00+09:00
+custom:
+    Author: suirindo
+    AuthorLink: https://github.com/suirindo
+    Issue: "1263"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1263

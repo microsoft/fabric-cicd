@@ -1862,7 +1862,7 @@ class TestComputePublishBatches:
 def _logical_ctx(key, logical_id, contents="", file_name="definition.json"):
     """Build an (item_name, item, publisher) tuple with a logical ID and one text file."""
     item_type, item_name = key.split(".", 1)
-    text_file = SimpleNamespace(name=file_name, type="text", contents=contents)
+    text_file = SimpleNamespace(name=file_name, relative_path=file_name, type="text", contents=contents)
     item = SimpleNamespace(type=item_type, logical_id=logical_id, item_files=[text_file])
     return (item_name, item, object())
 

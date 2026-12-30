@@ -22,7 +22,6 @@ class File:
     item_path: Path
     file_path: Path
     type: str = field(default="text", init=False)
-    contents: str = field(default="", init=False)
     IMMUTABLE_FIELDS: ClassVar[set] = {"item_path", "file_path"}
 
     def __setattr__(self, key: str, value: any) -> None:
@@ -45,29 +44,45 @@ class File:
 
     def __post_init__(self) -> None:
         """After initializing the object, read the file contents and set the type."""
-        file_type = check_file_type(self.file_path)
+        self._contents = ""
+        # Error message, kept until the contents are used, so that a file that is never used does not stop the deployment
+        self._read_error = None
+
+        try:
+            file_type = check_file_type(self.file_path)
+        except FileTypeError as e:
+            self._read_error = str(e)
+            return
 
         if file_type != "text":
             try:
                 self.contents = self.file_path.read_bytes()
             except Exception as e:
-                msg = (
+                self._read_error = (
                     f"Error reading file {self.file_path} as binary.  "
                     f"Please submit this as a bug https://github.com/microsoft/fabric-cicd/issues/new?template=1-bug.yml.md. Exception: {e}"
                 )
-                FileTypeError(msg, logger)
         else:
             try:
                 self.contents = self.file_path.read_text(encoding="utf-8")
             except Exception as e:
-                msg = (
-                    f"Error reading file {self.file_path} as text.  "
-                    f"Please submit this as a bug https://github.com/microsoft/fabric-cicd/issues/new?template=1-bug.yml.md. Exception: {e}"
-                )
-                FileTypeError(msg, logger)
+                self._read_error = f"Unable to read file '{self.file_path}' as UTF-8 text: {e}"
 
         # set after as image contents are now immutable
         self.type = file_type
+
+    @property
+    def contents(self) -> str | bytes:
+        """Return the file contents. Raises a FileTypeError if the file could not be read."""
+        if self._read_error is not None:
+            raise FileTypeError(self._read_error, logger)
+        return self._contents
+
+    @contents.setter
+    def contents(self, value: str | bytes) -> None:
+        """Set the file contents. Setting them on a non text file is prevented in __setattr__."""
+        self._contents = value
+        self._read_error = None
 
     @property
     def name(self) -> str:

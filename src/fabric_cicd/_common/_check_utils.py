@@ -27,7 +27,7 @@ def check_file_type(file_path: Path) -> str:
         kind = filetype.guess(file_path)
     except Exception as e:
         msg = f"Error determining file type of {file_path}: {e}"
-        FileTypeError(msg, logger)
+        raise FileTypeError(msg, logger) from e
 
     if kind is not None:
         if kind.mime.startswith("application/"):

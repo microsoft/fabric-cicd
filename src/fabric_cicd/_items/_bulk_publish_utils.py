@@ -292,14 +292,16 @@ def build_logical_id_links(
     if len(logical_id_to_item_key) < 2:
         return []
 
-    # Identify logical ID bindings between items based on their file contents (skip .platform files)
+    # Identify logical ID bindings between items based on their file contents (skip .platform files and files that are
+    # excluded from the publish)
     # Example: a DataPipeline.Sample_PL file contains Notebook.Sample_NB's logical ID, referencing_key is
     # "DataPipeline.Sample_PL" and referenced_key is "Notebook.Sample_NB"
     # Note: links are directionless and can be stored in reverse order for deduplication
     for item_name, item, _publisher in items_with_context:
         referencing_key = f"{item.type}.{item_name}"
+        exclude_path = constants.EXCLUDE_PATH_REGEX_MAPPING.get(item.type, r"^(?!.*)")
         for file in item.item_files:
-            if file.type != "text" or file.name == ".platform":
+            if file.type != "text" or file.name == ".platform" or re.match(exclude_path, file.relative_path):
                 continue
 
             # Search for GUID references within the file contents
