@@ -132,11 +132,15 @@ if (-not (Test-Path -LiteralPath $venvPath -PathType Leaf)) {
 }
 & {
     $ErrorActionPreference = 'Stop'
+    $global:LASTEXITCODE = 0
     try {
         & $venvPath
     }
     catch {
         throw "Virtual environment activation failed: $($_.Exception.Message)"
+    }
+    if ($LASTEXITCODE -ne 0) {
+        throw "Virtual environment activation failed with exit code $LASTEXITCODE."
     }
 }
 Write-Host "venv activated"

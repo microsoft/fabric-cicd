@@ -50,6 +50,7 @@ SUCCESSFUL_ACTIVATION = (
         (False, 17, SUCCESSFUL_ACTIVATION, "uv sync failed with exit code 17."),
         (False, 0, None, "Virtual environment activation script not found:"),
         (False, 0, "Write-Error 'activation failed'", "activation failed"),
+        (False, 0, "exit 23", "Virtual environment activation failed with exit code 23."),
     ],
 )
 def test_activation_uses_script_repository(
