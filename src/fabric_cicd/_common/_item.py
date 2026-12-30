@@ -3,12 +3,11 @@
 
 """Functions and classes to manage Item operations."""
 
-import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
-from fabric_cicd._common._file import File
+from fabric_cicd._common._file import File, walk_directory
 
 
 @dataclass
@@ -48,7 +47,7 @@ class Item:
     def collect_item_files(self) -> None:
         """Collect all files in the item path."""
         self.item_files = []
-        for root, _dirs, files in os.walk(self.path, followlinks=False):
+        for root, _dirs, files in walk_directory(self.path):
             for file in files:
                 full_path = Path(root, file)
                 self.item_files.append(File(self.path, full_path))

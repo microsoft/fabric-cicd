@@ -5,7 +5,6 @@
 
 import json
 import logging
-import os
 import re
 from pathlib import Path
 from typing import ClassVar, Optional
@@ -14,6 +13,7 @@ import yaml
 
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import ParameterFileError, ParsingError
+from fabric_cicd._common._file import walk_directory
 from fabric_cicd._common._path_utils import find_git_root, is_within_root, resolve_within_root
 from fabric_cicd._parameter._utils import (
     is_valid_structure,
@@ -1044,7 +1044,7 @@ class Parameter:
     def _validate_item_name(self, input_name: str) -> tuple[bool, str]:
         """Validate the item name is found in the repository directory."""
         item_name_list = []
-        for root, _dirs, files in os.walk(self.repository_directory):
+        for root, _dirs, files in walk_directory(self.repository_directory):
             directory = Path(root)
             # valid item directory with .platform file within
             if ".platform" in files:

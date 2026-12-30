@@ -5,7 +5,6 @@
 
 import json
 import logging
-import os
 import re
 import threading
 from collections.abc import Sequence
@@ -28,6 +27,7 @@ from fabric_cicd._common._exceptions import (
     ParsingError,
 )
 from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
+from fabric_cicd._common._file import walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd._common._path_utils import is_within_root
@@ -417,7 +417,7 @@ class FabricWorkspace:
         visited_logical_ids = set()  # Track visited logical IDs to avoid duplicates
         item_paths = {}  # Track item paths by (type, name) to find duplicates
 
-        for root, _dirs, files in os.walk(self.repository_directory, followlinks=False):
+        for root, _dirs, files in walk_directory(self.repository_directory):
             directory = Path(root)
             # valid item directory with .platform file within
             if ".platform" in files:
@@ -1176,7 +1176,11 @@ class FabricWorkspace:
 
         # Collect all folders that directly contain a .platform file (single traversal),
         # ignoring any that resolve outside of the repository directory
-        platform_folders = set(p.parent for p in root_path.rglob(".platform") if is_within_root(p.parent, root_path))
+        platform_folders = {
+            Path(root)
+            for root, _dirs, files in walk_directory(root_path)
+            if ".platform" in files and is_within_root(root, root_path)
+        }
 
         # A folder is included if it is a strict ancestor (under the repository root) of at least
         # one platform folder, excluding platform folders themselves and ".children" containers.

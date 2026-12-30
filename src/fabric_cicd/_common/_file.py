@@ -5,15 +5,38 @@
 
 import base64
 import logging
+import os
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import ClassVar
 
 from fabric_cicd._common._check_utils import check_file_type
-from fabric_cicd._common._exceptions import FileTypeError, InputError
+from fabric_cicd._common._exceptions import FileTypeError, InputError, ParsingError
 from fabric_cicd._common._path_utils import is_within_root
 
 logger = logging.getLogger(__name__)
+
+
+def walk_directory(directory: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+    """
+    Walk a directory tree like os.walk, but raise an error for a folder that cannot be read.
+
+    By default, os.walk silently skips such a folder. Its items would then look as if they had been
+    removed from the repository, and could be unpublished from the workspace.
+
+    Args:
+        directory: The directory to walk.
+
+    Raises:
+        ParsingError: If the directory or any folder below it cannot be read.
+    """
+
+    def raise_unreadable_folder(error: OSError) -> None:
+        msg = f"Unable to read folder '{error.filename}': {error.strerror}"
+        raise ParsingError(msg, logger) from error
+
+    return os.walk(directory, onerror=raise_unreadable_folder)
 
 
 @dataclass()
