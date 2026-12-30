@@ -146,8 +146,18 @@ jobs:
               id: tag-creation
               env:
                   TAG_NAME: ${{ steps.version-check.outputs.version_tag }}
+                  VERSION_NUMBER: ${{ steps.version-check.outputs.version_number }}
               run: |
                   echo "Checking tag: $TAG_NAME"
+
+                  git fetch --tags --force origin
+                  HIGHEST_TAG_VERSION=$(git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
+                  if [ -z "$HIGHEST_TAG_VERSION" ] ||
+                     [ "$(printf '%s\n%s\n' "$HIGHEST_TAG_VERSION" "$VERSION_NUMBER" | sort -V | tail -n 1)" = "$VERSION_NUMBER" ]; then
+                    echo "is_latest=true" >> "$GITHUB_OUTPUT"
+                  else
+                    echo "is_latest=false" >> "$GITHUB_OUTPUT"
+                  fi
 
                   LS_REMOTE_STATUS=0
                   git ls-remote --tags --exit-code origin "refs/tags/$TAG_NAME" > /dev/null || LS_REMOTE_STATUS=$?
@@ -169,6 +179,12 @@ jobs:
                     echo "ℹ️ Tag $TAG_NAME already exists, will proceed with existing tag"
                     echo "tag_created=false" >> "$GITHUB_OUTPUT"
                   else
+                    # A new tag runs the tagged commit's publish_docs.yml, which may move `latest` docs backwards
+                    if [ "$(printf '%s\n%s\n' "${HIGHEST_TAG_VERSION:-0.0.0}" "$VERSION_NUMBER" | sort -V | tail -n 1)" != "$VERSION_NUMBER" ]; then
+                      echo "::error::$TAG_NAME is older than v$HIGHEST_TAG_VERSION. Create historical release tags manually."
+                      exit 1
+                    fi
+
                     echo "✅ Tag $TAG_NAME does not exist, creating new tag"
                     
                     # Configure git
@@ -188,10 +204,12 @@ jobs:
               env:
                   TAG_NAME: ${{ steps.version-check.outputs.version_tag }}
                   VERSION_NUMBER: ${{ steps.version-check.outputs.version_number }}
+                  IS_LATEST: ${{ steps.tag-creation.outputs.is_latest }}
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   script: |
                       const { TAG_NAME: tagName, VERSION_NUMBER: versionNumber } = process.env;
+                      const makeLatest = process.env.IS_LATEST === 'true' ? 'true' : 'false';
 
                       try {
                         // Check if release already exists
@@ -258,6 +276,7 @@ jobs:
                           tag_name: tagName,
                           name: tagName,
                           body: changelogContent,
+                          make_latest: makeLatest,
                           draft: false,
                           prerelease: false
                         });
