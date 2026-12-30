@@ -180,6 +180,17 @@ Traceback (most recent call last):
 5. Ensure item dependencies exist (e.g., a Data Pipeline referencing a Notebook must be deployed along with the Notebook)
 6. If deleting and recreating an item with the same name, wait 5 minutes between operations due to Fabric API item name reservation
 
+#### Unreadable Repository Folders
+
+**Error:** `Unable to read folder '<path>': Permission denied`
+
+fabric-cicd stops the deployment if it cannot read any folder under `repository_directory`, so items in that folder aren't mistaken for deleted items and unpublished. This applies even to folders that don't contain items.
+
+**Solutions:**
+
+- Fix the folder's permissions on the build agent, for example after an earlier pipeline step ran as a different user.
+- Point `repository_directory` at the workspace folder rather than the repository root, so unrelated folders (such as `.git`, virtual environments, or build output) aren't scanned.
+
 #### Bulk Publish Failures
 
 **Symptom**: The publish operation fails when bulk publish mode is used
