@@ -435,3 +435,128 @@ class TestNonAsciiPathsWithRealGit:
 
         assert changed == ["Plain.Notebook"]
         assert deleted == []
+
+
+# =============================================================================
+# Tests against a real git repository (deleted and moved files)
+# =============================================================================
+
+
+def _add_item(repo, folder, item_type, files=("content.txt",)):
+    item_dir = repo / folder
+    item_dir.mkdir(parents=True)
+    display_name = item_dir.name.split(".")[0]
+    (item_dir / ".platform").write_text(
+        f'{{"metadata": {{"type": "{item_type}", "displayName": "{display_name}"}}}}', encoding="utf-8"
+    )
+    for file in files:
+        (item_dir / file).parent.mkdir(parents=True, exist_ok=True)
+        # Unique content, so that git pairs the right files when it detects renames
+        (item_dir / file).write_text(f"{folder}/{file}\n" * 20, encoding="utf-8")
+    return item_dir
+
+
+def _commit_all(repo):
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "update")
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
+class TestRemovedFilesWithRealGit:
+    """An item that lost a file must be published again, unless the item is gone too."""
+
+    # Without rename detection, git reports a move as a deletion and an addition
+    @pytest.fixture(params=["true", "false"], ids=["renames", "no-renames"])
+    def repo(self, tmp_path, request):
+        _init_repo_with_item(tmp_path, "Plain.Notebook", "Plain")
+        _git(tmp_path, "config", "diff.renames", request.param)
+        return tmp_path
+
+    def test_deleted_file(self, repo):
+        """Deleting one file of an item reports the item as changed."""
+        env_dir = _add_item(repo, "Env.Environment", "Environment", ["Libraries/CustomLibraries/old.whl", "keep.yml"])
+        _commit_all(repo)
+        (env_dir / "Libraries/CustomLibraries/old.whl").unlink()
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert changed == ["Env.Environment"]
+        assert deleted == []
+
+    def test_file_moved_between_items(self, repo):
+        """Moving a file reports both the item it left and the item it joined."""
+        source_dir = _add_item(repo, "Source.Environment", "Environment", ["lib.whl", "keep.yml"])
+        target_dir = _add_item(repo, "Target.Environment", "Environment")
+        _commit_all(repo)
+        (source_dir / "lib.whl").rename(target_dir / "lib.whl")
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert sorted(changed) == ["Source.Environment", "Target.Environment"]
+        assert deleted == []
+
+    def test_file_moved_out_of_repository_directory(self, repo):
+        """Moving a file out of the configured directory reports the item it left."""
+        item_dir = _add_item(repo, "workspace/Env.Environment", "Environment", ["lib.whl", "keep.yml"])
+        _commit_all(repo)
+        (item_dir / "lib.whl").rename(repo / "lib.whl")
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo / "workspace", "HEAD~1")
+
+        assert changed == ["Env.Environment"]
+        assert deleted == []
+
+    def test_deleted_item(self, repo):
+        """Deleting a whole item does not report it as changed."""
+        item_dir = _add_item(repo, "Env.Environment", "Environment", ["lib.whl", "keep.yml"])
+        _commit_all(repo)
+        shutil.rmtree(item_dir)
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert changed == []
+        assert deleted == ["Env.Environment"]
+
+    def test_deleted_nested_item(self, repo):
+        """Deleting a child item does not report its parent item as changed."""
+        parent_dir = _add_item(repo, "House.Eventhouse", "Eventhouse")
+        child_dir = _add_item(parent_dir, ".children/Base.KQLDatabase", "KQLDatabase")
+        _commit_all(repo)
+        shutil.rmtree(child_dir)
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert changed == []
+        assert deleted == ["Base.KQLDatabase"]
+
+    def test_deleted_file_of_nested_item_kept_without_its_parent(self, repo):
+        """Deleting the parent item does not hide a file deleted from a child item that is kept."""
+        parent_dir = _add_item(repo, "House.Eventhouse", "Eventhouse")
+        child_dir = _add_item(parent_dir, ".children/Base.KQLDatabase", "KQLDatabase", ["schema.kql", "keep.json"])
+        _commit_all(repo)
+        (parent_dir / ".platform").unlink()
+        (parent_dir / "content.txt").unlink()
+        (child_dir / "schema.kql").unlink()
+        _commit_all(repo)
+
+        changed, deleted = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert changed == ["Base.KQLDatabase"]
+        assert deleted == ["House.Eventhouse"]
+
+    def test_moved_nested_item(self, repo):
+        """Moving a child item reports the child, not the parent item it left."""
+        parent_dir = _add_item(repo, "House.Eventhouse", "Eventhouse")
+        child_dir = _add_item(parent_dir, ".children/Base.KQLDatabase", "KQLDatabase")
+        _commit_all(repo)
+        child_dir.rename(repo / "Base.KQLDatabase")
+        _commit_all(repo)
+
+        changed, _ = git_utils._resolve_changed_items(repo, "HEAD~1")
+
+        assert changed == ["Base.KQLDatabase"]

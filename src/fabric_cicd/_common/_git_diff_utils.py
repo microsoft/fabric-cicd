@@ -43,6 +43,29 @@ def _find_platform_item(file_path: Path, repo_root: Path) -> Optional[tuple[str,
     return None
 
 
+def _find_item_missing_file(
+    file_path: Path, repo_root: Path, removed_item_dirs: set[Path]
+) -> Optional[tuple[str, str]]:
+    """
+    Find the item that a deleted or moved file belonged to, if that item still exists.
+
+    Args:
+        file_path: Resolved absolute path the file had before it was deleted or moved.
+        repo_root: Resolved absolute path of the configured repository directory.
+        removed_item_dirs: Item directories whose own ``.platform`` file was deleted or moved.
+
+    Returns:
+        A ``(item_name, item_type)`` tuple, or ``None`` if the item is gone too or was not found.
+    """
+    for directory in file_path.parents:
+        # Checked first so that a removed item nested in another one is not mistaken for its parent
+        if directory in removed_item_dirs:
+            return None
+        if directory == repo_root or (directory / ".platform").exists():
+            break
+    return _find_platform_item(file_path, repo_root)
+
+
 def _resolve_git_diff_path(
     file_path_str: str,
     git_root: Path,
@@ -101,6 +124,7 @@ def get_changed_items(
 ) -> list[str]:
     """
     Return the list of Fabric items that were added, modified, or renamed relative to ``git_compare_ref``.
+    An item that only had files removed counts as modified.
 
     The returned list is in ``"item_name.item_type"`` format and can be passed directly
     to the ``items_to_include`` parameter of :func:`publish_all_items` to deploy only
@@ -188,6 +212,9 @@ def _resolve_changed_items(
 
     changed_items: set[str] = set()
     deleted_items: set[str] = set()
+    # Previous paths of deleted or moved files, and directories of the items that were deleted or moved
+    removed_files: list[Path] = []
+    removed_item_dirs: set[Path] = set()
 
     git_root_resolved = git_root.resolve()
     repo_dir_resolved = repository_directory.resolve()
@@ -203,10 +230,22 @@ def _resolve_changed_items(
         # Renames produce three tab-separated fields: R<score>\told\tnew
         if status.startswith("R") and len(parts) >= 3:
             file_path_str = parts[2]
+            removed_path_str = parts[1]
         elif len(parts) >= 2:
             file_path_str = parts[1]
+            removed_path_str = file_path_str if status == "D" else None
         else:
             continue
+
+        # Resolved before the new path is checked, as a file can be moved out of the repository directory
+        removed_path = (
+            _resolve_git_diff_path(removed_path_str, git_root_resolved, repo_dir_resolved) if removed_path_str else None
+        )
+        if removed_path is not None:
+            if removed_path.name == ".platform":
+                removed_item_dirs.add(removed_path.parent)
+            else:
+                removed_files.append(removed_path)
 
         abs_path = _resolve_git_diff_path(file_path_str, git_root_resolved, repo_dir_resolved)
         if abs_path is None:
@@ -236,5 +275,11 @@ def _resolve_changed_items(
             item_info = _find_platform_item(abs_path, repo_dir_resolved)
             if item_info:
                 changed_items.add(f"{item_info[0]}.{item_info[1]}")
+
+    # Needs the full diff, to know which items are gone
+    for removed_file in removed_files:
+        item_info = _find_item_missing_file(removed_file, repo_dir_resolved, removed_item_dirs)
+        if item_info:
+            changed_items.add(f"{item_info[0]}.{item_info[1]}")
 
     return list(changed_items), list(deleted_items)
