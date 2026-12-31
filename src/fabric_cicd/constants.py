@@ -141,6 +141,8 @@ class FeatureFlag(str, Enum):
     """Set to enable deployment of native Warehouse SQL project definitions."""
     ENABLE_SQLDATABASE_UNPUBLISH = "enable_sqldatabase_unpublish"
     """Set to enable the deletion of SQL Databases."""
+    ENABLE_SQLDATABASE_DEFINITION_PUBLISH = "enable_sqldatabase_definition_publish"
+    """Set to enable deployment of native SQL Database SQL project definitions."""
     ENABLE_EVENTHOUSE_UNPUBLISH = "enable_eventhouse_unpublish"
     """Set to enable the deletion of Eventhouses."""
     ENABLE_KQLDATABASE_UNPUBLISH = "enable_kqldatabase_unpublish"
@@ -175,6 +177,8 @@ class FeatureFlag(str, Enum):
     """Set to enable hard deletion of items, bypassing the workspace recycle bin."""
     ENABLE_BULK_PUBLISH = "enable_bulk_publish"
     """Set to enable publishing of items using the bulk import API."""
+    ENABLE_EVENTSTREAM_SOURCE_PAUSE = "enable_eventstream_source_pause"
+    """Set to pause running Eventstream sources around definition updates."""
     ENABLE_PURGE_DATA = "enable_purge_data"
     """Set to allow purging a Semantic Model's existing data when applying a definition update."""
     ENABLE_STRICT_SEMANTIC_MODEL_BINDING = "enable_strict_semantic_model_binding"
@@ -262,7 +266,13 @@ SHELL_ONLY_PUBLISH = [
 BULK_ITEM_COUNT_LIMIT = 1000
 
 # Items that do not require assigned capacity
-NO_ASSIGNED_CAPACITY_REQUIRED = [ItemType.SEMANTIC_MODEL.value, ItemType.REPORT.value, ItemType.PAGINATED_REPORT.value]
+NO_ASSIGNED_CAPACITY_REQUIRED = [
+    ItemType.SEMANTIC_MODEL.value,
+    ItemType.REPORT.value,
+    ItemType.PAGINATED_REPORT.value,
+    ItemType.ORG_APP.value,
+    ItemType.ORG_APP_AUDIENCE.value,
+]
 
 # Exclude Path Regex Patterns for filtering files during publish
 EXCLUDE_PATH_REGEX_MAPPING = {
@@ -272,17 +282,20 @@ EXCLUDE_PATH_REGEX_MAPPING = {
     ItemType.EVENTHOUSE.value: r".*\.children[/\\].*",
     ItemType.ORG_APP.value: r".*\.children[/\\].*",
     ItemType.WAREHOUSE.value: r"(?:.*[/\\])?\.gitignore$",
+    ItemType.SQL_DATABASE.value: r"(?:.*[/\\])?\.gitignore$",
 }
 
 # API Format Mapping for item types that require specific API formats
 API_FORMAT_MAPPING = {
     ItemType.WAREHOUSE.value: "sqlproj",
+    ItemType.SQL_DATABASE.value: "sqlproj",
     ItemType.SPARK_JOB_DEFINITION.value: "SparkJobDefinitionV2",
     ItemType.NOTEBOOK.value: "ipynb",
 }
 
 # REGEX Constants
 WORKSPACE_ID_REFERENCE_REGEX = r"\"?(default_lakehouse_workspace_id|workspaceId|workspace)\"?\s*[:=]\s*\"(.*?)\""
+DATAPIPELINE_GROUP_ID_REFERENCE_REGEX = rf'("groupId"\s*:\s*"){DEFAULT_GUID}(")'
 REFLEX_WORKSPACE_ID_REFERENCE_REGEX = (
     r'(\\"name\\":\\"workspaceId\\",\\"type\\":\\"string\\",\\"value\\":\\")'
     rf"{DEFAULT_GUID}"

@@ -80,7 +80,7 @@
 
 - **Parameterization:**
     - Activities connected to items that exist in a different workspace will always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
-    - Activities connected to items within the same workspace are automatically re-pointed to the new item in the target workspace. **Note: Activities referencing items that don't use _logical ID_ and _default workspace ID_ (such as Refresh Dataflow and Refresh Semantic Model) require parameterization.**
+    - Activities connected to items within the same workspace are automatically re-pointed to the new item in the target workspace. **Note: Activities referencing items that don't use _logical ID_ and _default workspace ID_ require parameterization.**
 - **Connections** are not source controlled and must be created manually.
 - If you are using connections and expect them to change between different environments, then those need to be parameterized in the `parameter.yml` file.
 - The **executing identity** of the deployment must have access to the connections, or the deployment will fail.
@@ -118,6 +118,13 @@
     - Destinations connected to items that exist in a different workspace will always point to the original item unless parameterized in the `find_replace` section of the `parameter.yml` file.
     - Destinations connected to items within the same workspace are re-pointed to the new item in the target workspace.
 - **Initial deployment** requires waiting for the table to populate in the destination lakehouse if a lakehouse destination is present in the eventstream.
+- **Source Pause and Resume:** Enable the [`enable_eventstream_source_pause`](../how_to/optional_feature.md#feature-flags) feature flag when deploying Eventstreams that contain private endpoint sources.
+    - **Publishing mode:** Supported for **standard publishing only.** Disable `enable_bulk_publish` when deploying selected Eventstreams with this flag enabled. Incompatible bulk deployments fail before publishing.
+    - **Pausing:** Before updating the definition of each selected, existing Eventstream, the feature attempts to pause _all running sources_, not just private endpoint sources. Sources already paused or stopped before deployment are left unchanged.
+    - **Resuming:** After the update definition, the feature attempts to resume sources whose pause was attempted. Sources removed by a successful update are skipped.
+    - **Recovery:** If pausing or publishing fails, fabric-cicd still tries to resume the sources it attempted to pause. If you see a recovery warning, check the affected sources in Fabric and resume them manually if needed.
+    - **Exclusions:** Excluded Eventstreams are not queried, paused, or resumed. New Eventstreams skip source management.
+    - **Source compatibility:** Not all source types support pause and resume. This feature attempts to pause every running source, so unsupported sources can cause deployment failures. Before enabling the flag, check the [Fabric pause/resume support table](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/event-streams/pause-resume-data-streams).
 
 ## Graph Model
 
@@ -209,12 +216,16 @@
 
 - **Parameterization:**
     - Embedded items within the same workspace are automatically re-pointed to the new item in the target workspace.
+- **Capacity:** Org Apps can be deployed to [Power BI Pro workspaces without assigned capacity](https://learn.microsoft.com/en-us/power-bi/explore-reports/org-app-items#workspace-type-set-to-pro-fabric-trial-or-capacity). All item types in `item_type_in_scope` must support deployment without capacity; including a capacity-dependent type such as `Notebook` still requires assigned capacity and will fail deployment.
+- Include `OrgAppAudience` in `item_type_in_scope` to deploy the app's audiences.
+- **Permissions:** When deploying Org Apps or Org App Audiences with a service principal, grant it the **Member or Admin** role on the workspace containing the reports and on any separate workspace containing their underlying semantic models. Contributor is insufficient, even with item-level Reshare permissions, because deployment needs to list permissions on included content. Insufficient permissions can cause `UpdateDependencyFailure`, with the affected report or semantic-model names listed in the error.
 
 ## Org App Audience
 
 - **Parameterization:**
     - The parent Org App reference (`parentAppId`) and referenced content items are automatically re-pointed to the deployed items in the target workspace.
 - In Fabric, an Org App Audience is not a standalone item. However, during deployment, it is treated as such. Its source control files are located within a `.children` folder under the directory of the parent Org App.
+- **Capacity:** Like their parent Org App, audiences can be deployed to Power BI Pro workspaces without assigned capacity.
 
 ## Paginated Report
 
@@ -256,8 +267,10 @@
 ## SQL Database
 
 - **Parameterization:**
-    - The `find_replace` section in the `parameter.yml` file is not applied.
-- **SQL Database content is not deployed.** Only the item shell is deployed. The SQL database schema (DDL) must be deployed separately using a DACPAC or other tools such as dbt.
+    - The `find_replace` section in the `parameter.yml` file is applied only when publishing the full SQL project definition.
+- **Deployment:**
+    - **Publishing:** Deploys item metadata only (shell-only) by default. Enable `enable_sqldatabase_definition_publish` to deploy the schema, shared queries, and pre/post-deployment scripts from a Git-exported **SQL project**. If no `.sqlproj` file is present, publishing falls back to shell-only with a warning. Stored data is not copied.
+    - **Bulk publishing:** Requires `enable_sqldatabase_definition_publish` and a `.sqlproj` file for each selected SQL Database. If the flag is disabled or any selected SQL Database lacks a `.sqlproj` file, deployment falls back to standard publishing. SQL Databases with the flag disabled or no `.sqlproj` file are published as shell-only.
 - **Unpublish** is disabled by default, enable with feature flag `enable_sqldatabase_unpublish`.
 
 ## User Data Function

@@ -1,0 +1,8 @@
+kind: fixed
+body: Allow OrgApp and OrgAppAudience deployment to Power BI Pro workspaces without assigned capacity
+time: 2026-12-15T12:16:31.3639051+02:00
+custom:
+    Author: shirasassoon
+    AuthorLink: https://github.com/shirasassoon
+    Issue: "1241"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1241

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 
 from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError
+from fabric_cicd._items._sqldatabase import SQLDatabasePublisher
 from fabric_cicd._items._warehouse import WarehousePublisher
 from fabric_cicd._parameter._utils import (
     ParsedDynamicVariable,
@@ -19,7 +20,7 @@ from fabric_cicd._parameter._utils import (
     process_environment_key,
     process_input_path,
 )
-from fabric_cicd.constants import ASYNC_PROVISIONED_ATTRIBUTES, ItemType
+from fabric_cicd.constants import ASYNC_PROVISIONED_ATTRIBUTES, FeatureFlag, ItemType
 
 if TYPE_CHECKING:
     from fabric_cicd._common._item import Item
@@ -34,6 +35,16 @@ def get_bulk_publish_fallback_reasons(fabric_workspace_obj: "FabricWorkspace") -
     """Return bulk fallback reasons after repository discovery and selection setup."""
     reasons = []
     unsupported_types = set(constants.BULK_UNSUPPORTED_ITEM_TYPES)
+
+    # Check for SQL Database items that require shell-only publishing (incompatible with bulk publish)
+    if ItemType.SQL_DATABASE.value in fabric_workspace_obj.item_type_in_scope:
+        sql_publisher = SQLDatabasePublisher(fabric_workspace_obj)
+        for item_name, item in sql_publisher.get_items_to_publish().items():
+            if fabric_workspace_obj._apply_publish_filters(item, item_name, sql_publisher.item_type):
+                continue
+            if sql_publisher._requires_shell_only_publish(item):
+                unsupported_types.add(ItemType.SQL_DATABASE.value)
+                break
 
     # Check for Warehouse items that require shell-only publishing (incompatible with bulk publish)
     if ItemType.WAREHOUSE.value in fabric_workspace_obj.item_type_in_scope:
@@ -64,6 +75,32 @@ def get_bulk_publish_fallback_reasons(fabric_workspace_obj: "FabricWorkspace") -
             "item_name, or file_path filter; add at least one filter to each to enable bulk publish."
         )
     return reasons
+
+
+def validate_bulk_publish(fabric_workspace_obj: "FabricWorkspace") -> None:
+    """Validate requirements after bulk publishing has been selected."""
+    validate_bulk_item_logical_ids(fabric_workspace_obj)
+    validate_bulk_eventstream_source_pause(fabric_workspace_obj)
+
+
+def validate_bulk_eventstream_source_pause(fabric_workspace_obj: "FabricWorkspace") -> None:
+    """Reject source pause/resume for selected Eventstreams when using bulk publishing."""
+    from fabric_cicd._items._base_publisher import ItemPublisher
+
+    if (
+        FeatureFlag.ENABLE_EVENTSTREAM_SOURCE_PAUSE.value in constants.FEATURE_FLAG
+        and ItemType.EVENTSTREAM.value in fabric_workspace_obj.item_type_in_scope
+    ):
+        eventstream_publisher = ItemPublisher.create(ItemType.EVENTSTREAM, fabric_workspace_obj)
+        if any(
+            not fabric_workspace_obj._apply_publish_filters(item, name, ItemType.EVENTSTREAM.value)
+            for name, item in eventstream_publisher.get_items_to_publish().items()
+        ):
+            msg = (
+                "The 'enable_eventstream_source_pause' feature flag supports standard publishing only. "
+                "Disable 'enable_bulk_publish' to deploy the selected Eventstreams with source pause/resume."
+            )
+            raise InputError(msg, logger)
 
 
 def validate_bulk_item_logical_ids(fabric_workspace_obj: "FabricWorkspace") -> None:

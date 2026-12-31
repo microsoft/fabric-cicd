@@ -9,7 +9,9 @@ import logging
 import os
 import re
 import time
+from collections.abc import Iterator
 from typing import Optional
+from urllib.parse import quote, unquote
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -196,6 +198,33 @@ class FabricEndpoint:
         except Exception as e:
             msg = f"An unexpected error occurred when generating the Microsoft Entra token. {e}"
             raise TokenError(msg, logger) from e
+
+
+def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
+    """
+    Yields the response of each page of a Fabric list API.
+
+    The next page is requested by adding the ``continuationToken`` found in the response body to the
+    original URL, rather than by following ``continuationUri``, so that every page comes from the
+    configured API host.
+    https://learn.microsoft.com/en-us/rest/api/fabric/articles/pagination
+
+    Args:
+        endpoint: The FabricEndpoint object used to send the requests.
+        url: The URL of the list API, without a continuation token.
+    """
+    page_url = url
+    while True:
+        response = endpoint.invoke(method="GET", url=page_url)
+        yield response
+
+        continuation_token = response["body"].get("continuationToken")
+        if not continuation_token:
+            return
+
+        # Tokens are returned URL-encoded (e.g. "LDEsMTAwMDAwLDA%3D"), so decode first to avoid encoding them twice
+        separator = "&" if "?" in url else "?"
+        page_url = f"{url}{separator}continuationToken={quote(unquote(continuation_token), safe='')}"
 
 
 def _handle_response(

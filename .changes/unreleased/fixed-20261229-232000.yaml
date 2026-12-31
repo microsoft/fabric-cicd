@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix `unpublish_all_orphan_items` deleting deployed items when their repository folder cannot be read. Publish and unpublish now stop with an error that names the folder
+time: 2026-12-29T23:20:00+09:00
+custom:
+    Author: suirindo
+    AuthorLink: https://github.com/suirindo
+    Issue: "1259"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1259

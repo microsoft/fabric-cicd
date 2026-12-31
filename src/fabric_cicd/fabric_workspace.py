@@ -5,7 +5,6 @@
 
 import json
 import logging
-import os
 import re
 import threading
 from collections.abc import Sequence
@@ -27,7 +26,8 @@ from fabric_cicd._common._exceptions import (
     ParameterFileError,
     ParsingError,
 )
-from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry
+from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
+from fabric_cicd._common._file import walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -207,10 +207,10 @@ class FabricWorkspace:
 
     def _resolve_workspace_id(self, workspace_name: str) -> str:
         """Resolve workspace ID based on the workspace name given."""
-        response = self.endpoint.invoke(method="GET", url=f"{self._api_root_url}/v1/workspaces")
-        for workspace in response["body"]["value"]:
-            if workspace["displayName"] == workspace_name:
-                return workspace["id"]
+        for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces"):
+            for workspace in response["body"]["value"]:
+                if workspace["displayName"] == workspace_name:
+                    return workspace["id"]
         msg = f"Workspace ID could not be resolved from workspace name: {workspace_name}."
         raise InputError(msg, logger)
 
@@ -224,14 +224,14 @@ class FabricWorkspace:
 
     def _lookup_item_attribute(self, workspace_id: str, item_type: str, item_name: str, attribute_name: str) -> str:
         """Lookup item attribute in the specified workspace based on item type and name."""
-        response = self.endpoint.invoke(method="GET", url=f"{self._api_root_url}/v1/workspaces/{workspace_id}/items")
-        for item in response["body"]["value"]:
-            if item["type"] == item_type and item["displayName"] == item_name:
-                item_guid = item["id"]
-                if attribute_name == "id":
-                    return item_guid
-                # For other attribute, use the item guid to get the attribute value
-                return self._get_item_attribute(workspace_id, item_type, item_guid, item_name, attribute_name)
+        for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces/{workspace_id}/items"):
+            for item in response["body"]["value"]:
+                if item["type"] == item_type and item["displayName"] == item_name:
+                    item_guid = item["id"]
+                    if attribute_name == "id":
+                        return item_guid
+                    # For other attribute, use the item guid to get the attribute value
+                    return self._get_item_attribute(workspace_id, item_type, item_guid, item_name, attribute_name)
 
         msg = f"Failed to look up item in workspace: {workspace_id}, item_type: {item_type}, item_name: {item_name}"
         raise InputError(msg, logger)
@@ -373,16 +373,14 @@ class FabricWorkspace:
         with self._workspace_pools_cache_lock:
             if self._workspace_pools_cache is None:
                 # https://learn.microsoft.com/en-us/rest/api/fabric/spark/custom-pools/list-workspace-custom-pools
-                response = self.endpoint.invoke(
-                    method="GET",
-                    url=f"{self.base_api_url}/spark/pools",
-                )
-
-                pools = response.get("body", {}).get("value") if isinstance(response, dict) else None
-                if not isinstance(pools, list):
-                    msg = f"Unexpected response from Spark pools API: expected 'body.value' to be a list. Response: {response}"
-                    raise InputError(msg, logger)
-                self._workspace_pools_cache = pools
+                all_pools = []
+                for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/spark/pools"):
+                    pools = response.get("body", {}).get("value") if isinstance(response, dict) else None
+                    if not isinstance(pools, list):
+                        msg = f"Unexpected response from Spark pools API: expected 'body.value' to be a list. Response: {response}"
+                        raise InputError(msg, logger)
+                    all_pools.extend(pools)
+                self._workspace_pools_cache = all_pools
 
             return self._workspace_pools_cache
 
@@ -418,7 +416,7 @@ class FabricWorkspace:
         visited_logical_ids = set()  # Track visited logical IDs to avoid duplicates
         item_paths = {}  # Track item paths by (type, name) to find duplicates
 
-        for root, _dirs, files in os.walk(self.repository_directory):
+        for root, _dirs, files in walk_directory(self.repository_directory):
             directory = Path(root)
             # valid item directory with .platform file within
             if ".platform" in files:
@@ -547,12 +545,16 @@ class FabricWorkspace:
         """Refreshes the deployed_items dictionary by querying the Fabric workspace items API."""
         # Get all items in workspace
         # https://learn.microsoft.com/en-us/rest/api/fabric/core/items/get-item
-        response = self.endpoint.invoke(method="GET", url=f"{self.base_api_url}/items")
+        items = [
+            item
+            for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/items")
+            for item in response["body"]["value"]
+        ]
 
         self.deployed_items = {}
         self.workspace_items = {}
 
-        for item in response["body"]["value"]:
+        for item in items:
             item_type = item["type"]
             item_description = item["description"]
             item_name = item["displayName"]
@@ -747,6 +749,14 @@ class FabricWorkspace:
             ),
             raw_file,
         )
+        # Replace groupId references to the default workspace ID GUID (all zeros) only in Data Pipelines
+        # (semantic model refresh activity)
+        if item_obj.type == ItemType.DATA_PIPELINE.value:
+            raw_file = re.sub(
+                constants.DATAPIPELINE_GROUP_ID_REFERENCE_REGEX,
+                rf"\g<1>{self.workspace_id}\g<2>",
+                raw_file,
+            )
         # For Reflex items, also replace default workspace IDs embedded in escaped action definitions
         if item_obj.type == ItemType.REFLEX.value:
             raw_file = re.sub(
@@ -833,10 +843,7 @@ class FabricWorkspace:
         # Only shell deployment, no definition support (item_type can be overridden via kwargs)
         shell_only_publish = kwargs.get("shell_only_publish", item_type in constants.SHELL_ONLY_PUBLISH)
 
-        if kwargs.get("creation_payload"):
-            creation_payload = {"creationPayload": kwargs["creation_payload"]}
-            combined_body = {**metadata_body, **creation_payload}
-        elif shell_only_publish:
+        if shell_only_publish:
             combined_body = metadata_body
         else:
             item_payload = []
@@ -866,6 +873,8 @@ class FabricWorkspace:
         is_deployed = bool(item_guid)
 
         if not is_deployed:
+            if kwargs.get("creation_payload"):
+                combined_body["creationPayload"] = kwargs["creation_payload"]
             combined_body = {**combined_body, **{"folderId": item.folder_id}}
 
             # Create a new item if it does not exist
@@ -1112,18 +1121,12 @@ class FabricWorkspace:
 
         """
         self.deployed_folders = {}
-        request_url = f"{self.base_api_url}/folders"
         folders = []
 
-        while request_url:
-            # https://learn.microsoft.com/en-us/rest/api/fabric/core/folders/list-folders
-            response = self.endpoint.invoke(method="GET", url=request_url)
-
+        # https://learn.microsoft.com/en-us/rest/api/fabric/core/folders/list-folders
+        for response in iter_response_pages(self.endpoint, f"{self.base_api_url}/folders"):
             # Handle cases where the response body is empty
-            folder_response = response["body"].get("value", [])
-            folders.extend(folder for folder in folder_response)
-
-            request_url = response["header"].get("continuationUri", None)
+            folders.extend(response["body"].get("value", []))
 
         # Create a lookup table for folders by their ID
         folder_lookup = {folder["id"]: folder for folder in folders}
@@ -1164,7 +1167,7 @@ class FabricWorkspace:
         folder_hierarchy = {}
 
         # Collect all folders that directly contain a .platform file (single traversal)
-        platform_folders = set(p.parent for p in root_path.rglob(".platform"))
+        platform_folders = {Path(root) for root, _dirs, files in walk_directory(root_path) if ".platform" in files}
 
         # A folder is included if it is a strict ancestor (under the repository root) of at least
         # one platform folder, excluding platform folders themselves and ".children" containers.

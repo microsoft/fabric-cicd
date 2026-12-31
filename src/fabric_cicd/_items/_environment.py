@@ -11,7 +11,7 @@ import yaml
 
 from fabric_cicd import FabricWorkspace, constants
 from fabric_cicd._common._exceptions import InputError
-from fabric_cicd._common._fabric_endpoint import handle_retry
+from fabric_cicd._common._fabric_endpoint import handle_retry, iter_response_pages
 from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
@@ -175,11 +175,15 @@ def _check_environment_publish_state(fabric_workspace_obj: FabricWorkspace, init
         running = []
         failed = []
 
-        response_state = fabric_workspace_obj.endpoint.invoke(
-            method="GET", url=f"{fabric_workspace_obj.base_api_url}/environments/"
-        )
+        deployed_environments = [
+            item
+            for response_state in iter_response_pages(
+                fabric_workspace_obj.endpoint, f"{fabric_workspace_obj.base_api_url}/environments/"
+            )
+            for item in response_state["body"]["value"]
+        ]
 
-        for item in response_state["body"]["value"]:
+        for item in deployed_environments:
             item_name = item["displayName"]
             item_state = dpath.get(item, "properties/publishDetails/state", default="").lower()
             if item_name in filtered_environments:
