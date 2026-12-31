@@ -218,6 +218,7 @@ def test_invoke_poll_long_running_false_with_202(setup_mocks):
 def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     """Test invoke method with poll_long_running=True polls on 202 response."""
     _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
 
     # First call returns 202 with Location header, second call returns 200 with Succeeded status
     mock_requests.side_effect = [
@@ -321,7 +322,7 @@ def _lro_responses(location, operation_id=_OPERATION_ID, result_location=None, s
 def test_invoke_polls_configured_root_for_operation(setup_mocks, monkeypatch, location, request_url):
     """Test polling uses the configured root for equivalent request origins, not the Location host."""
     _, mock_requests = setup_mocks
-    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
+    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com/configured/path")
     mock_requests.side_effect = _lro_responses(location, result_location=location)
     monkeypatch.setattr("time.sleep", lambda _: None)
 

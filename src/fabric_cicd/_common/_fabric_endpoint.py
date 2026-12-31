@@ -273,8 +273,8 @@ def _validate_request_url(url: str) -> None:
 def _operation_url(response: requests.Response, request_url: str, result: bool) -> str:
     """
     Builds the URL to poll a long-running operation's state or result from its validated
-    ``x-ms-operation-id`` header, on the origin of the request that returned it.
-    The host of the Location header is never used; polling uses the configured API root matching the request origin.
+    ``x-ms-operation-id`` header, on the configured API root matching the request origin.
+    The host of the Location header is never used.
     https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
 
     Args:
@@ -308,11 +308,12 @@ def _operation_url(response: requests.Response, request_url: str, result: bool) 
     configured_root = None
     for root in (constants.DEFAULT_API_ROOT_URL, constants.FABRIC_API_ROOT_URL):
         try:
-            root_origin = normalized_origin(split_strict_url(root))
+            root_parsed = split_strict_url(root)
         except (TypeError, ValueError):
             continue
+        root_origin = normalized_origin(root_parsed)
         if root_origin == request_origin:
-            configured_root = root.rstrip("/")
+            configured_root = f"{root_parsed.scheme}://{root_parsed.netloc}"
             break
 
     if configured_root is None:
