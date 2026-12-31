@@ -296,6 +296,7 @@ def _operation_url(response: requests.Response, request_url: str, result: bool) 
     request_parsed = split_strict_url(request_url)
 
     def normalized_origin(parsed_url: SplitResult) -> tuple[str, str, Optional[int]]:
+        """Return a URL origin with normalized scheme, hostname, and effective port."""
         scheme = parsed_url.scheme.lower()
         hostname = (parsed_url.hostname or "").lower()
         port = parsed_url.port
