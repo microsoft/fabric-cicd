@@ -93,6 +93,10 @@ jobs:
             ((github.event_name == 'workflow_dispatch' && needs.get-pr-details.result == 'success') ||
             (github.event_name == 'pull_request' && github.event.pull_request.merged == true && needs.validate-version-bump.outputs.is_version_bump == 'true'))
         runs-on: ubuntu-latest
+        # Serialize tag checks, tag pushes and release creation across runs
+        concurrency:
+            group: fabric-cicd-release
+            cancel-in-progress: false
         steps:
             - name: Generate GitHub App Token
               id: app-token
@@ -152,12 +156,6 @@ jobs:
 
                   git fetch --tags --force origin
                   HIGHEST_TAG_VERSION=$(git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
-                  if [ -z "$HIGHEST_TAG_VERSION" ] ||
-                     [ "$(printf '%s\n%s\n' "$HIGHEST_TAG_VERSION" "$VERSION_NUMBER" | sort -V | tail -n 1)" = "$VERSION_NUMBER" ]; then
-                    echo "is_latest=true" >> "$GITHUB_OUTPUT"
-                  else
-                    echo "is_latest=false" >> "$GITHUB_OUTPUT"
-                  fi
 
                   LS_REMOTE_STATUS=0
                   git ls-remote --tags --exit-code origin "refs/tags/$TAG_NAME" > /dev/null || LS_REMOTE_STATUS=$?
@@ -181,7 +179,7 @@ jobs:
                   else
                     # A new tag runs the tagged commit's publish_docs.yml, which may move `latest` docs backwards
                     if [ "$(printf '%s\n%s\n' "${HIGHEST_TAG_VERSION:-0.0.0}" "$VERSION_NUMBER" | sort -V | tail -n 1)" != "$VERSION_NUMBER" ]; then
-                      echo "::error::$TAG_NAME is older than v$HIGHEST_TAG_VERSION. Create historical release tags manually."
+                      echo "::error::$TAG_NAME is older than v$HIGHEST_TAG_VERSION. This workflow does not support historical release tags."
                       exit 1
                     fi
 
@@ -204,12 +202,10 @@ jobs:
               env:
                   TAG_NAME: ${{ steps.version-check.outputs.version_tag }}
                   VERSION_NUMBER: ${{ steps.version-check.outputs.version_number }}
-                  IS_LATEST: ${{ steps.tag-creation.outputs.is_latest }}
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   script: |
                       const { TAG_NAME: tagName, VERSION_NUMBER: versionNumber } = process.env;
-                      const makeLatest = process.env.IS_LATEST === 'true' ? 'true' : 'false';
 
                       try {
                         // Check if release already exists
@@ -268,6 +264,26 @@ jobs:
                         } else {
                           console.log('Changelog file not found');
                         }
+
+                        // Mark Latest only if newer than every published stable release
+                        const parseVersion = (tag) => {
+                          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+                          return match ? match.slice(1).map(Number) : null;
+                        };
+                        const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+                        const currentVersion = parseVersion(tagName);
+                        const releases = await github.paginate(github.rest.repos.listReleases, {
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          per_page: 100
+                        });
+                        const isNewest = releases
+                          .filter((r) => !r.draft && !r.prerelease)
+                          .map((r) => parseVersion(r.tag_name))
+                          .filter(Boolean)
+                          .every((v) => compareVersions(currentVersion, v) > 0);
+                        const makeLatest = isNewest ? 'true' : 'false';
+                        console.log(`make_latest: ${makeLatest}`);
 
                         // Create new release
                         const release = await github.rest.repos.createRelease({
