@@ -353,8 +353,8 @@ def _handle_response(
                 time.sleep(float(os.environ.get(constants.EnvVar.RETRY_DELAY_OVERRIDE_SECONDS.value, 1)))
                 long_running = True
 
-        # The Location header only signals that there is a state or result to fetch; its URL is not followed
-        if not exit_loop and url is not None:
+        # Location only signals that a result is available; while the operation is running, the state is polled by operation ID regardless of Location
+        if not exit_loop and (url is not None or long_running):
             url = _operation_url(operation_id, result=not long_running)
 
     # Handle successful responses

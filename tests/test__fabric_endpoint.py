@@ -352,7 +352,7 @@ def test_invoke_polls_running_operation_on_configured_root_with_trailing_slash(s
         ),
         Mock(
             status_code=200,
-            headers={"Content-Type": "application/json", "Location": foreign_location},
+            headers={"Content-Type": "application/json"},
             json=Mock(return_value={"status": "Running"}),
             text='{"status": "Running"}',
         ),
