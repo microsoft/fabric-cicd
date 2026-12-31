@@ -31,15 +31,14 @@ jobs:
             - name: Extract version
               id: version-check
               run: |
-                  CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' src/fabric_cicd/constants.py)
-                  echo "Version: $CONSTANTS_VERSION"
-
-                  if [ -z "$CONSTANTS_VERSION" ]; then
-                    echo "ERROR: Could not extract version from constants.py"
+                  if ! CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' src/fabric_cicd/constants.py) ||
+                    [[ ! "$CONSTANTS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    echo "ERROR: Expected a numeric X.Y.Z version in constants.py" >&2
                     exit 1
                   fi
 
-                  echo "version_number=$CONSTANTS_VERSION" >> $GITHUB_OUTPUT
+                  echo "Version: $CONSTANTS_VERSION"
+                  printf 'version_number=%s\n' "$CONSTANTS_VERSION" >> "$GITHUB_OUTPUT"
 
             - name: Install Python
               uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -54,19 +53,30 @@ jobs:
             - name: Deploy GitHub Pages
               env:
                   GITHUB_TOKEN: ${{ steps.app-token.outputs.token }}
+                  VERSION: ${{ steps.version-check.outputs.version_number }}
               run: |
                   git config user.name "fabric-cicd-release[bot]"
                   git config user.email "fabric-cicd-release[bot]@users.noreply.github.com"
                   git fetch --no-tags --prune --depth=1 origin +refs/heads/gh-pages:refs/remotes/origin/gh-pages
                   uv sync
 
-                  VERSION="${{ steps.version-check.outputs.version_number }}"
-                  echo "Deploying docs for version: $VERSION"
-
-                  uv run mike deploy \
-                    --update-aliases \
-                    --branch gh-pages \
-                    --push \
-                    $VERSION \
-                    latest
-                  uv run mike set-default --push latest
+                  git fetch --tags --force origin
+                  HIGHEST_TAG_VERSION=$(git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
+                  if [ -z "$HIGHEST_TAG_VERSION" ] ||
+                     [ "$(printf '%s\n%s\n' "$HIGHEST_TAG_VERSION" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+                    echo "Deploying docs for version: $VERSION (latest)"
+                    uv run mike deploy \
+                      --update-aliases \
+                      --branch gh-pages \
+                      --push \
+                      "$VERSION" \
+                      latest
+                    uv run mike set-default --push latest
+                  else
+                    # Backfilled older release: keep `latest` on v$HIGHEST_TAG_VERSION
+                    echo "Deploying docs for version: $VERSION (latest stays $HIGHEST_TAG_VERSION)"
+                    uv run mike deploy \
+                      --branch gh-pages \
+                      --push \
+                      "$VERSION"
+                  fi
