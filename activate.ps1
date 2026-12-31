@@ -121,12 +121,25 @@ if (-not (Get-Command uv -ErrorAction SilentlyContinue)) {
 }
 
 # Activate the environment
-uv sync --directory $PSScriptRoot --python 3.11
-if ($LASTEXITCODE -ne 0) {
-    throw "uv sync failed with exit code $LASTEXITCODE."
+$venvDir = Join-Path $PSScriptRoot '.venv'
+$previousProjectEnvironment = $env:UV_PROJECT_ENVIRONMENT
+try {
+    $env:UV_PROJECT_ENVIRONMENT = $venvDir
+    uv sync --directory $PSScriptRoot --python 3.11
+    if ($LASTEXITCODE -ne 0) {
+        throw "uv sync failed with exit code $LASTEXITCODE."
+    }
+}
+finally {
+    if ($null -eq $previousProjectEnvironment) {
+        Remove-Item Env:UV_PROJECT_ENVIRONMENT -ErrorAction SilentlyContinue
+    }
+    else {
+        $env:UV_PROJECT_ENVIRONMENT = $previousProjectEnvironment
+    }
 }
 
-$venvPath = Join-Path $PSScriptRoot '.venv\Scripts\activate.ps1'
+$venvPath = Join-Path $venvDir 'Scripts\activate.ps1'
 if (-not (Test-Path -LiteralPath $venvPath -PathType Leaf)) {
     throw "Virtual environment activation script not found: $venvPath"
 }
