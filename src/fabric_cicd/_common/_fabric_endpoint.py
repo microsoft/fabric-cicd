@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Optional
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import SplitResult, quote, unquote, urlsplit
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -33,8 +33,6 @@ _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
 
 _OPERATION_ID_REGEX = re.compile(VALID_GUID_REGEX)
 _OPERATION_PATH_REGEX = re.compile(r"/v1/operations/([0-9a-fA-F-]{36})")
-
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 _HOST_APP_ALLOWLIST_REGEX = re.compile(r"\Ams-fabric-cli/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
@@ -238,26 +236,22 @@ def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
 
 
 def _sanitize_request_url(url: str) -> str:
-    """Return a display-safe URL containing only its scheme, host, and path."""
+    """Return only the path from an absolute URL, or a placeholder if it cannot be parsed."""
     try:
         parsed = urlsplit(url)
         hostname = parsed.hostname
         if not parsed.scheme or not hostname:
             return "<unparseable URL>"
-        host = f"[{hostname}]" if ":" in hostname else hostname
-        port = parsed.port
     except (TypeError, ValueError):
         return "<unparseable URL>"
 
-    if port is not None:
-        host = f"{host}:{port}"
-    return f"{parsed.scheme}://{host}{parsed.path}"
+    return parsed.path
 
 
 def _validate_request_url(url: str) -> None:
     """
     Validates the URL of an authenticated request.
-    The URL must be an unambiguous absolute URL using https (plain http is only allowed for loopback hosts).
+    The URL must be an unambiguous absolute URL using HTTPS.
 
     Raises:
         ValueError: If the URL is not accepted.
@@ -267,15 +261,12 @@ def _validate_request_url(url: str) -> None:
     except (TypeError, ValueError) as e:
         msg = f"Cannot send request to <rejected URL>: {e}."
         raise ValueError(msg) from e
-    safe_url = _sanitize_request_url(url)
-    if parsed.scheme not in ("https", "http"):
-        msg = f"Cannot send request to invalid URL '{safe_url}': URL must use the HTTPS scheme."
+    safe_path = _sanitize_request_url(url)
+    if parsed.scheme != "https":
+        msg = f"Cannot send request to path '{safe_path}': URL must use the HTTPS scheme."
         raise ValueError(msg)
     if parsed.fragment or "#" in url:
-        msg = f"Cannot send request to invalid URL '{safe_url}': URL must not contain a fragment."
-        raise ValueError(msg)
-    if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
-        msg = f"Cannot send request to '{safe_url}': URL must use the HTTPS scheme."
+        msg = f"Cannot send request to path '{safe_path}': URL must not contain a fragment."
         raise ValueError(msg)
 
 
@@ -283,7 +274,7 @@ def _operation_url(response: requests.Response, request_url: str, result: bool) 
     """
     Builds the URL to poll a long-running operation's state or result from its validated
     ``x-ms-operation-id`` header, on the origin of the request that returned it.
-    The host of the Location header is never used, so credentials stay on the configured API host.
+    The host of the Location header is never used; polling uses the configured API root matching the request origin.
     https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
 
     Args:
@@ -302,8 +293,32 @@ def _operation_url(response: requests.Response, request_url: str, result: bool) 
         msg = f"Long-running operation returned a missing or invalid 'x-ms-operation-id' header: '{operation_id}'."
         raise ValueError(msg)
 
-    parsed = split_strict_url(request_url)
-    operation_url = f"{parsed.scheme}://{parsed.netloc}/v1/operations/{operation_id}"
+    request_parsed = split_strict_url(request_url)
+
+    def normalized_origin(parsed_url: SplitResult) -> tuple[str, str, Optional[int]]:
+        scheme = parsed_url.scheme.lower()
+        hostname = (parsed_url.hostname or "").lower()
+        port = parsed_url.port
+        if port is None:
+            port = {"https": 443, "http": 80}.get(scheme)
+        return scheme, hostname, port
+
+    request_origin = normalized_origin(request_parsed)
+    configured_root = None
+    for root in (constants.DEFAULT_API_ROOT_URL, constants.FABRIC_API_ROOT_URL):
+        try:
+            root_origin = normalized_origin(split_strict_url(root))
+        except (TypeError, ValueError):
+            continue
+        if root_origin == request_origin:
+            configured_root = root.rstrip("/")
+            break
+
+    if configured_root is None:
+        msg = "Long-running operation request was not sent to a configured API root."
+        raise ValueError(msg)
+
+    operation_url = f"{configured_root}/v1/operations/{operation_id}"
     return f"{operation_url}/result" if result else operation_url
 
 

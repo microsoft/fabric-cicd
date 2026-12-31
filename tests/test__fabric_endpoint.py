@@ -246,12 +246,12 @@ def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     # Mock time.sleep to avoid delays in tests
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = endpoint.invoke("POST", "https://example.com", poll_long_running=True)
+    response = endpoint.invoke("POST", "https://api.fabric.microsoft.com", poll_long_running=True)
 
     # Should poll and return final status
     assert response["status_code"] == 200
     assert mock_requests.call_count == 2  # Initial request + polling request
-    assert mock_requests.call_args.kwargs["url"] == f"https://example.com/v1/operations/{_OPERATION_ID}"
+    assert mock_requests.call_args.kwargs["url"] == _OPERATION_URL
 
 
 def _lro_responses(location, operation_id=_OPERATION_ID, result_location=None, succeeded_operation_id=_OPERATION_ID):
@@ -310,13 +310,22 @@ def _lro_responses(location, operation_id=_OPERATION_ID, result_location=None, s
         "invalid",
     ],
 )
-def test_invoke_polls_operation_on_request_origin(setup_mocks, monkeypatch, location):
-    """Test operations are polled on the request origin by operation ID, never at the Location host."""
+@pytest.mark.parametrize(
+    "request_url",
+    [
+        "https://API.FABRIC.MICROSOFT.COM/v1/workspaces/ws/items",
+        "https://api.fabric.microsoft.com:443/v1/workspaces/ws/items",
+    ],
+    ids=["host_case", "explicit_default_port"],
+)
+def test_invoke_polls_configured_root_for_operation(setup_mocks, monkeypatch, location, request_url):
+    """Test polling uses the configured root for equivalent request origins, not the Location host."""
     _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
     mock_requests.side_effect = _lro_responses(location, result_location=location)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
+    response = _mock_endpoint(mock_requests).invoke("POST", request_url)
 
     assert response["status_code"] == 200
     assert response["body"] == {"id": "item"}
@@ -371,17 +380,40 @@ def test_invoke_rejects_invalid_operation_id(setup_mocks, monkeypatch, operation
 
 
 @pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"], ids=["ipv4", "ipv6"])
-def test_invoke_polls_same_origin_loopback_operation(setup_mocks, monkeypatch, host):
-    """Test operations are polled over http on a loopback request origin (e.g. local mock servers)."""
+def test_invoke_rejects_http_loopback_request(setup_mocks, host):
+    """Test HTTP requests are rejected even when the host is loopback."""
     _, mock_requests = setup_mocks
-    mock_requests.side_effect = _lro_responses(f"https://evil.example.com/v1/operations/{_OPERATION_ID}")
-    monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = _mock_endpoint(mock_requests).invoke("POST", f"http://{host}:8080/v1/items")
+    with pytest.raises(InvokeError, match="HTTPS scheme"):
+        _mock_endpoint(mock_requests).invoke("POST", f"http://{host}:8080/v1/items")
 
-    assert response["status_code"] == 200
-    assert mock_requests.call_count == 2
-    assert mock_requests.call_args.kwargs["url"] == f"http://{host}:8080/v1/operations/{_OPERATION_ID}"
+    mock_requests.assert_not_called()
+
+
+def test_invoke_polling_rejects_non_configured_origin(setup_mocks, monkeypatch):
+    """Test polling fails rather than constructing a URL from an unconfigured request origin."""
+    _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.powerbi.com")
+    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
+    endpoint = _mock_endpoint(mock_requests)
+    mock_requests.return_value = Mock(
+        status_code=202,
+        headers={
+            "Content-Type": "application/json",
+            "Location": "https://evil.example.com/status",
+            "x-ms-operation-id": _OPERATION_ID,
+        },
+        json=Mock(return_value={}),
+        text="{}",
+    )
+
+    with pytest.raises(
+        InvokeError, match="Long-running operation request was not sent to a configured API root"
+    ) as exc_info:
+        endpoint.invoke("POST", "https://other.example.com/v1/items")
+
+    assert "other.example.com" not in str(exc_info.value)
+    assert mock_requests.call_count == 1
 
 
 @pytest.mark.parametrize(
@@ -426,7 +458,7 @@ def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
             "URL must not contain user information",
             "<rejected URL>",
         ),
-        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme", "http://example.com/v1/workspaces"),
+        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme", "path '/v1/workspaces'"),
         (
             "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
             "URL must contain only printable ASCII characters without whitespace or backslashes",
@@ -452,6 +484,7 @@ def test_invoke_rejection_message_is_safe_and_diagnostic(setup_mocks, url, reaso
     assert display_url in message
     assert "secret" not in message
     assert "api.fabric.microsoft.com" not in message
+    assert "example.com" not in message
     assert "\n" not in message
     mock_requests.assert_not_called()
 
