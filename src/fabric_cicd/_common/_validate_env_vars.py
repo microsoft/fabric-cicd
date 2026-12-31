@@ -6,6 +6,7 @@
 import logging
 import os
 import re
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fabric_cicd._common._exceptions import InputError
@@ -23,6 +24,42 @@ def is_env_flag_enabled(env_var: str) -> bool:
 # Define a regular expression for valid hostnames
 # Matches: any subdomain of [<word>]api.fabric.microsoft.com or [<word>]api.powerbi.com
 _VALID_HOSTNAME_REGEX = re.compile(r"^([\w-]+\.)*[\w-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE)
+
+
+@dataclass(frozen=True)
+class CloudSettings:
+    """Endpoints and token scope for a Microsoft Fabric cloud."""
+
+    fabric_api_root_url: str
+    default_api_root_url: str
+    token_scope: str
+    hostname_regex: re.Pattern
+
+
+DEFAULT_CLOUD = "public"
+
+# Supported Fabric clouds. The token scope is tied to the cloud and cannot be set independently,
+# so a token is only ever requested for (and sent to) hosts that belong to the same cloud.
+_CLOUD_SETTINGS: dict[str, CloudSettings] = {
+    "public": CloudSettings(
+        fabric_api_root_url="https://api.fabric.microsoft.com",
+        default_api_root_url="https://api.powerbi.com",
+        token_scope="https://api.fabric.microsoft.com/.default",
+        hostname_regex=_VALID_HOSTNAME_REGEX,
+    ),
+    "gcchigh": CloudSettings(
+        fabric_api_root_url="https://highapi.fabric.microsoft.us",
+        default_api_root_url="https://highapi.fabric.microsoft.us",
+        token_scope="https://high.analysis.usgovcloudapi.net/powerbi/api/.default",
+        hostname_regex=re.compile(r"^([\w-]+\.)*[\w-]*api\.fabric\.microsoft\.us\Z", re.IGNORECASE),
+    ),
+    "bleu": CloudSettings(
+        fabric_api_root_url="https://api.fabric.sovcloud-api.fr",
+        default_api_root_url="https://api.fabric.sovcloud-api.fr",
+        token_scope="https://analysis.sovcloud-api.fr/powerbi/api/.default",
+        hostname_regex=re.compile(r"^([\w-]+\.)*[\w-]*api\.fabric\.sovcloud-api\.fr\Z", re.IGNORECASE),
+    ),
+}
 
 
 # Regular expression for valid GUIDs with dashes
@@ -52,15 +89,45 @@ _HEADER_VALUE_CONTROL_REGEX = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _HEADER_NAME_REGEX = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 
 
-def validate_api_url(url: str, label: str) -> str:
+def validate_cloud(cloud: object, label: str) -> str:
+    """
+    Validates a Fabric cloud name.
+
+    Args:
+        cloud: The cloud name to validate (case-insensitive).
+        label: A human-readable label for error messages (e.g., env var name or config key).
+
+    Returns:
+        str: The normalized (lowercase) cloud name.
+    """
+    normalized = cloud.strip().lower() if isinstance(cloud, str) else ""
+    if normalized not in _CLOUD_SETTINGS:
+        msg = f"'{label}' must be one of {', '.join(_CLOUD_SETTINGS)}, got: '{cloud}'"
+        raise InputError(msg, logger)
+    return normalized
+
+
+def get_cloud_settings(cloud: str) -> CloudSettings:
+    """Returns the endpoints and token scope for a Fabric cloud."""
+    return _CLOUD_SETTINGS[validate_cloud(cloud, "FABRIC_CLOUD")]
+
+
+def validate_env_var_cloud(env_var_name: str) -> str:
+    """Validates and returns the Fabric cloud from an environment variable, defaulting to public."""
+    value = os.environ.get(env_var_name, DEFAULT_CLOUD)
+    return validate_cloud(value, f"environment variable '{env_var_name}'")
+
+
+def validate_api_url(url: str, label: str, cloud: str = DEFAULT_CLOUD) -> str:
     """
     Validates an API URL string.
-    Validates the value is non-empty, the scheme is https, the hostname matches
-    allowed patterns, and no path components are present.
+    Validates the value is non-empty, the scheme is https, the hostname belongs to
+    the selected cloud, and no path components are present.
 
     Args:
         url: The URL string to validate.
         label: A human-readable label for error messages (e.g., env var name or config key).
+        cloud: The Fabric cloud whose hostnames are allowed. Defaults to public.
 
     Returns:
         str: The validated URL with trailing slashes removed.
@@ -78,8 +145,11 @@ def validate_api_url(url: str, label: str) -> str:
 
     hostname = parsed.hostname or ""
 
-    if not _VALID_HOSTNAME_REGEX.match(hostname):
+    cloud = validate_cloud(cloud, "cloud")
+    if not _CLOUD_SETTINGS[cloud].hostname_regex.match(hostname):
         msg = f"'{label}' has invalid hostname: {hostname}"
+        if cloud != DEFAULT_CLOUD:
+            msg += f" (not a '{cloud}' cloud host)"
         raise InputError(msg, logger)
 
     if parsed.path and parsed.path not in ("", "/"):
@@ -89,20 +159,21 @@ def validate_api_url(url: str, label: str) -> str:
     return url.rstrip("/")
 
 
-def validate_env_var_api_url(env_var_name: str, default_value: str) -> str:
+def validate_env_var_api_url(env_var_name: str, default_value: str, cloud: str = DEFAULT_CLOUD) -> str:
     """
     Validates and returns the API URL from an environment variable.
-    Validates the scheme is https and the hostname matches allowed patterns.
+    Validates the scheme is https and the hostname belongs to the selected cloud.
 
     Args:
         env_var_name: Name of the environment variable
         default_value: Default value if environment variable is not set (full URL with https://)
+        cloud: The Fabric cloud whose hostnames are allowed. Defaults to public.
 
     Returns:
         str: The original validated API URL value, or the default if env var is not set.
     """
     value = os.environ.get(env_var_name, default_value)
-    return validate_api_url(value, f"environment variable '{env_var_name}'")
+    return validate_api_url(value, f"environment variable '{env_var_name}'", cloud)
 
 
 def _get_fabric_fqdn_url(workspace_id: str) -> str:

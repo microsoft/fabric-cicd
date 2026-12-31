@@ -26,7 +26,7 @@ def allow_localhost_http_for_integration(monkeypatch: pytest.MonkeyPatch):
     """
     real_validate = validate_env_vars.validate_env_var_api_url
 
-    def _validate_api_url_test(env_var_name: str, default_value: str) -> str:
+    def _validate_api_url_test(env_var_name: str, default_value: str, cloud: str = "public") -> str:
         value = os.environ.get(env_var_name, default_value)
         parsed = urlparse(value)
         host = (parsed.hostname or "").lower()
@@ -34,7 +34,7 @@ def allow_localhost_http_for_integration(monkeypatch: pytest.MonkeyPatch):
         if parsed.scheme == "http" and host in {"localhost", "127.0.0.1", "::1"}:
             return value.rstrip("/")
 
-        return real_validate(env_var_name, default_value)
+        return real_validate(env_var_name, default_value, cloud)
 
     monkeypatch.setattr(validate_env_vars, "validate_env_var_api_url", _validate_api_url_test)
     return

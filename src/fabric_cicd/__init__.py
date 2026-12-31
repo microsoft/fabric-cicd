@@ -8,9 +8,17 @@ import sys
 
 import fabric_cicd.constants as constants
 from fabric_cicd._common._deployment_result import DeploymentResult, DeploymentStatus
+from fabric_cicd._common._exceptions import InputError
 from fabric_cicd._common._git_diff_utils import get_changed_items
 from fabric_cicd._common._logging import configure_logger, exception_handler, get_file_handler
-from fabric_cicd._common._validate_env_vars import _get_fabric_fqdn_url, is_env_flag_enabled, validate_api_url
+from fabric_cicd._common._validate_env_vars import (
+    DEFAULT_CLOUD,
+    _get_fabric_fqdn_url,
+    get_cloud_settings,
+    is_env_flag_enabled,
+    validate_api_url,
+    validate_cloud,
+)
 from fabric_cicd._common._validate_input import validate_workspace_id
 from fabric_cicd.constants import EnvVar, FeatureFlag, ItemType
 from fabric_cicd.fabric_workspace import FabricWorkspace
@@ -183,6 +191,51 @@ def disable_file_logging() -> None:
     configure_logger(disable_log_file=True)
 
 
+def configure_fabric_cloud(cloud: str) -> None:
+    """
+    Configure fabric-cicd to deploy to a Microsoft Fabric cloud.
+
+    Sets the cloud and resets the API URL constants to that cloud's defaults. The token
+    scope is derived from the cloud. Call this function before initializing a FabricWorkspace.
+    The token credential must be configured for the same cloud's sign-in authority.
+
+    Args:
+        cloud: The Fabric cloud: 'public' (default), 'gcchigh', or 'bleu' (case-insensitive).
+
+    Side Effects:
+        Updates the module-level constants in fabric_cicd.constants:
+        - FABRIC_CLOUD: Set to the cloud
+        - FABRIC_API_ROOT_URL: Set to the cloud's Fabric API URL
+        - DEFAULT_API_ROOT_URL: Set to the cloud's default API URL
+
+    Examples:
+        Deploy to GCC High:
+        >>> from fabric_cicd import configure_fabric_cloud, FabricWorkspace
+        >>> from azure.identity import AzureAuthorityHosts, ClientSecretCredential
+        >>>
+        >>> configure_fabric_cloud("gcchigh")
+        >>>
+        >>> token_credential = ClientSecretCredential(
+        ...     tenant_id="your-tenant-id",
+        ...     client_id="your-client-id",
+        ...     client_secret="your-client-secret",
+        ...     authority=AzureAuthorityHosts.AZURE_GOVERNMENT,
+        ... )
+        >>> workspace = FabricWorkspace(
+        ...     workspace_id="your-workspace-id",
+        ...     repository_directory="/path/to/workspace",
+        ...     token_credential=token_credential
+        ... )
+    """
+    cloud = validate_cloud(cloud, "configure_fabric_cloud")
+    settings = get_cloud_settings(cloud)
+
+    constants.FABRIC_CLOUD = cloud
+    constants.FABRIC_API_ROOT_URL = settings.fabric_api_root_url
+    constants.DEFAULT_API_ROOT_URL = settings.default_api_root_url
+    logger.info(f"Configured Fabric cloud '{cloud}' (API: {settings.fabric_api_root_url})")
+
+
 def configure_fabric_fqdn(workspace_id: str) -> None:
     """
     Configure Fabric API URLs for private-link-enabled workspaces.
@@ -215,6 +268,13 @@ def configure_fabric_fqdn(workspace_id: str) -> None:
         ...     token_credential=token_credential
         ... )
     """
+    if constants.FABRIC_CLOUD != DEFAULT_CLOUD:
+        msg = (
+            f"configure_fabric_fqdn is only supported in the public cloud, but the Fabric cloud is "
+            f"'{constants.FABRIC_CLOUD}'. Workspace-level private links are not available for this cloud."
+        )
+        raise InputError(msg, logger)
+
     workspace_id = validate_workspace_id(workspace_id)
     fqdn_url = _get_fabric_fqdn_url(workspace_id)
     fqdn_url = validate_api_url(fqdn_url, "configure_fabric_fqdn")
@@ -243,6 +303,7 @@ __all__ = [
     "append_feature_flag",
     "change_log_level",
     "configure_external_file_logging",
+    "configure_fabric_cloud",
     "configure_fabric_fqdn",
     "deploy_with_config",
     "disable_file_logging",

@@ -9,8 +9,11 @@ import requests
 from fabric_cicd._common._exceptions import InputError
 from fabric_cicd._common._validate_env_vars import (
     _VALID_HOSTNAME_REGEX,
+    get_cloud_settings,
     validate_api_url,
+    validate_cloud,
     validate_env_var_api_url,
+    validate_env_var_cloud,
     validate_extra_headers,
 )
 
@@ -287,3 +290,96 @@ class TestValidateExtraHeaders:
             validator_accepts = False
 
         assert validator_accepts == requests_accepts
+
+
+class TestValidateCloud:
+    """Tests for cloud selection and per-cloud settings."""
+
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [("public", "public"), ("GCCHigh", "gcchigh"), (" bleu ", "bleu")],
+    )
+    def test_valid_cloud_is_normalized(self, value, expected):
+        assert validate_cloud(value, "test") == expected
+
+    @pytest.mark.parametrize("value", ["gcc", "china", "", None, 1])
+    def test_invalid_cloud_raises(self, value):
+        with pytest.raises(InputError, match="must be one of public, gcchigh, bleu"):
+            validate_cloud(value, "test")
+
+    @pytest.mark.parametrize(
+        ("cloud", "api_root", "scope"),
+        [
+            ("public", "https://api.fabric.microsoft.com", "https://api.fabric.microsoft.com/.default"),
+            (
+                "gcchigh",
+                "https://highapi.fabric.microsoft.us",
+                "https://high.analysis.usgovcloudapi.net/powerbi/api/.default",
+            ),
+            ("bleu", "https://api.fabric.sovcloud-api.fr", "https://analysis.sovcloud-api.fr/powerbi/api/.default"),
+        ],
+    )
+    def test_cloud_settings(self, cloud, api_root, scope):
+        settings = get_cloud_settings(cloud)
+        assert settings.fabric_api_root_url == api_root
+        assert settings.token_scope == scope
+
+    def test_public_default_api_root_unchanged(self):
+        assert get_cloud_settings("public").default_api_root_url == "https://api.powerbi.com"
+
+    def test_env_var_cloud_defaults_to_public(self, monkeypatch):
+        monkeypatch.delenv("FABRIC_CICD_CLOUD", raising=False)
+        assert validate_env_var_cloud("FABRIC_CICD_CLOUD") == "public"
+
+    def test_env_var_cloud_reads_value(self, monkeypatch):
+        monkeypatch.setenv("FABRIC_CICD_CLOUD", "GCCHIGH")
+        assert validate_env_var_cloud("FABRIC_CICD_CLOUD") == "gcchigh"
+
+    def test_env_var_cloud_invalid_raises(self, monkeypatch):
+        monkeypatch.setenv("FABRIC_CICD_CLOUD", "moon")
+        with pytest.raises(InputError, match="FABRIC_CICD_CLOUD"):
+            validate_env_var_cloud("FABRIC_CICD_CLOUD")
+
+
+class TestValidateApiUrlCloud:
+    """Tests that API URLs are checked against the selected cloud's hosts."""
+
+    @pytest.mark.parametrize(
+        ("cloud", "url"),
+        [
+            ("gcchigh", "https://highapi.fabric.microsoft.us"),
+            ("bleu", "https://api.fabric.sovcloud-api.fr"),
+        ],
+    )
+    def test_sovereign_host_accepted(self, cloud, url):
+        assert validate_api_url(url, "test", cloud) == url
+
+    @pytest.mark.parametrize(
+        ("cloud", "url"),
+        [
+            ("gcchigh", "https://api.fabric.microsoft.com"),
+            ("gcchigh", "https://api.powerbi.com"),
+            ("gcchigh", "https://api.fabric.sovcloud-api.fr"),
+            ("gcchigh", "https://highapi.fabric.microsoft.us.evil.com"),
+            ("bleu", "https://highapi.fabric.microsoft.us"),
+            ("bleu", "https://api.fabric.microsoft.com"),
+        ],
+    )
+    def test_host_from_other_cloud_rejected(self, cloud, url):
+        with pytest.raises(InputError, match=f"not a '{cloud}' cloud host"):
+            validate_api_url(url, "test", cloud)
+
+    @pytest.mark.parametrize("url", ["https://highapi.fabric.microsoft.us", "https://api.fabric.sovcloud-api.fr"])
+    def test_public_cloud_rejects_sovereign_host(self, url):
+        with pytest.raises(InputError, match="invalid hostname"):
+            validate_api_url(url, "test")
+
+    def test_env_var_api_url_uses_cloud_default(self, monkeypatch):
+        monkeypatch.delenv("FABRIC_API_ROOT_URL", raising=False)
+        url = validate_env_var_api_url("FABRIC_API_ROOT_URL", "https://highapi.fabric.microsoft.us", "gcchigh")
+        assert url == "https://highapi.fabric.microsoft.us"
+
+    def test_env_var_api_url_rejects_public_host_for_sovereign_cloud(self, monkeypatch):
+        monkeypatch.setenv("FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
+        with pytest.raises(InputError, match="not a 'bleu' cloud host"):
+            validate_env_var_api_url("FABRIC_API_ROOT_URL", "https://api.fabric.sovcloud-api.fr", "bleu")

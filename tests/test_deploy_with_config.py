@@ -484,6 +484,33 @@ class TestConfigOverrides:
 
         assert original_url == constants.DEFAULT_API_ROOT_URL
 
+    def test_fabric_cloud_override_sets_and_restores_urls(self):
+        """Test FABRIC_CLOUD in config switches the cloud and its default URLs, then restores them."""
+        originals = (constants.FABRIC_CLOUD, constants.FABRIC_API_ROOT_URL, constants.DEFAULT_API_ROOT_URL)
+        config = {"constants": {"FABRIC_CLOUD": {"prod": "GCCHigh"}}}
+
+        with config_overrides_scope(config, "prod"):
+            assert constants.FABRIC_CLOUD == "gcchigh"
+            assert constants.FABRIC_API_ROOT_URL == "https://highapi.fabric.microsoft.us"
+            assert constants.DEFAULT_API_ROOT_URL == "https://highapi.fabric.microsoft.us"
+
+        assert originals == (constants.FABRIC_CLOUD, constants.FABRIC_API_ROOT_URL, constants.DEFAULT_API_ROOT_URL)
+
+    def test_fabric_cloud_override_keeps_explicit_url(self):
+        """Test an explicit URL override wins over the cloud default and is restored afterwards."""
+        original_url = constants.FABRIC_API_ROOT_URL
+        config = {
+            "constants": {
+                "FABRIC_API_ROOT_URL": "https://custom.api.fabric.microsoft.us",
+                "FABRIC_CLOUD": "gcchigh",
+            }
+        }
+
+        with config_overrides_scope(config, "N/A"):
+            assert constants.FABRIC_API_ROOT_URL == "https://custom.api.fabric.microsoft.us"
+
+        assert original_url == constants.FABRIC_API_ROOT_URL
+
     def test_extra_headers_override_logs_names_only(self, caplog):
         """Test EXTRA_HEADERS override is applied per environment and logs header names without values."""
         original_headers = constants.EXTRA_HEADERS

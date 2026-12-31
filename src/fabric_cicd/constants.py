@@ -7,7 +7,7 @@ import os
 from enum import Enum
 
 from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX as VALID_GUID_REGEX
-from fabric_cicd._common._validate_env_vars import validate_env_var_api_url
+from fabric_cicd._common._validate_env_vars import get_cloud_settings, validate_env_var_api_url, validate_env_var_cloud
 
 # General
 VERSION = "1.6.0"
@@ -23,10 +23,12 @@ class EnvVar(str, Enum):
     """Set to '1', 'true', or 'yes' to enable HTTP request/response tracing."""
     HTTP_TRACE_FILE = "FABRIC_CICD_HTTP_TRACE_FILE"
     """Path to save HTTP trace output. Only used if HTTP tracing is enabled."""
+    CLOUD = "FABRIC_CICD_CLOUD"
+    """Select the Fabric cloud: 'public' (default), 'gcchigh', or 'bleu'. Sets the default API URLs and token scope."""
     DEFAULT_API_ROOT_URL = "DEFAULT_API_ROOT_URL"
-    """Override the default Power BI API root URL. Defaults to 'https://api.powerbi.com'."""
+    """Override the default Power BI API root URL. Defaults to 'https://api.powerbi.com' in the public cloud."""
     FABRIC_API_ROOT_URL = "FABRIC_API_ROOT_URL"
-    """Override the Fabric API root URL. Defaults to 'https://api.fabric.microsoft.com'."""
+    """Override the Fabric API root URL. Defaults to 'https://api.fabric.microsoft.com' in the public cloud."""
     RETRY_DELAY_OVERRIDE_SECONDS = "FABRIC_CICD_RETRY_DELAY_OVERRIDE_SECONDS"
     """Override retry delay in seconds (e.g., '0' for instant retries - useful in tests)."""
     RETRY_AFTER_SECONDS = "FABRIC_CICD_RETRY_AFTER_SECONDS"
@@ -212,9 +214,15 @@ UNPUBLISH_FLAG_MAPPING = {
 ACCEPTED_ITEM_TYPES = tuple(item_type.value for item_type in ItemType)
 BULK_UNSUPPORTED_ITEM_TYPES: list[str] = []
 
-# API URLs
-DEFAULT_API_ROOT_URL = validate_env_var_api_url(EnvVar.DEFAULT_API_ROOT_URL.value, "https://api.powerbi.com")
-FABRIC_API_ROOT_URL = validate_env_var_api_url(EnvVar.FABRIC_API_ROOT_URL.value, "https://api.fabric.microsoft.com")
+# Cloud and API URLs
+# FABRIC_CLOUD selects the API defaults, allowed API hostnames and token scope ('public', 'gcchigh', 'bleu').
+FABRIC_CLOUD = validate_env_var_cloud(EnvVar.CLOUD.value)
+DEFAULT_API_ROOT_URL = validate_env_var_api_url(
+    EnvVar.DEFAULT_API_ROOT_URL.value, get_cloud_settings(FABRIC_CLOUD).default_api_root_url, FABRIC_CLOUD
+)
+FABRIC_API_ROOT_URL = validate_env_var_api_url(
+    EnvVar.FABRIC_API_ROOT_URL.value, get_cloud_settings(FABRIC_CLOUD).fabric_api_root_url, FABRIC_CLOUD
+)
 
 # Retry Settings
 RETRY_AFTER_SECONDS = float(os.environ.get(EnvVar.RETRY_AFTER_SECONDS.value, 300))

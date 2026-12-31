@@ -281,6 +281,17 @@ constants:
         <env..>: <constant_value..>
 ```
 
+<span class="md-h4-nonanchor">Fabric cloud:</span>
+
+Set `FABRIC_CLOUD` to `public`, `gcchigh`, or `bleu` to deploy to a sovereign cloud. It also resets the API URL constants to that cloud's endpoint, and URL constants in the same section are validated against it. See [Sovereign Clouds](optional_feature.md#sovereign-clouds).
+
+```yaml
+constants:
+    FABRIC_CLOUD:
+        dev: public
+        prod: gcchigh
+```
+
 <span class="md-h4-nonanchor">Dictionary-valued constants:</span>
 
 A dictionary value in the `constants` section is always read as an environment mapping. Constants whose value is itself a dictionary, such as `EXTRA_HEADERS`, must therefore use the environment mapping format. See [Custom HTTP Headers](optional_feature.md#custom-http-headers).

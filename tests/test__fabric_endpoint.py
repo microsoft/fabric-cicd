@@ -814,3 +814,47 @@ def test_format_invoke_log():
     assert "URL: http://example.com" in log_message
     assert "Response Status: 200" in log_message
     assert "Request Body:" in log_message
+
+
+@pytest.mark.parametrize(
+    ("cloud", "expected_scope"),
+    [
+        ("public", "https://api.fabric.microsoft.com/.default"),
+        ("gcchigh", "https://high.analysis.usgovcloudapi.net/powerbi/api/.default"),
+        ("bleu", "https://analysis.sovcloud-api.fr/powerbi/api/.default"),
+    ],
+)
+def test_get_token_uses_cloud_scope(setup_mocks, monkeypatch, cloud, expected_scope):  # noqa: ARG001
+    """Test that the token is requested for the selected cloud's audience."""
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", cloud)
+    mock_token_credential = Mock()
+    mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=9999999999)
+
+    FabricEndpoint(token_credential=mock_token_credential)
+
+    mock_token_credential.get_token.assert_called_once_with(expected_scope)
+
+
+def test_get_token_invalid_cloud_raises_input_error(setup_mocks, monkeypatch):  # noqa: ARG001
+    """Test that an invalid cloud is reported as an input error, not a token error."""
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "moon")
+    mock_token_credential = Mock()
+
+    with pytest.raises(InputError, match="moon"):
+        FabricEndpoint(token_credential=mock_token_credential)
+    mock_token_credential.get_token.assert_not_called()
+
+
+def test_token_refresh_keeps_construction_cloud(setup_mocks, monkeypatch):  # noqa: ARG001
+    """Test that changing the cloud after construction doesn't change an existing endpoint's token scope."""
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "public")
+    mock_token_credential = Mock()
+    mock_token_credential.get_token.return_value = Mock(token=generate_mock_token(), expires_on=0)
+    endpoint = FabricEndpoint(token_credential=mock_token_credential)
+
+    monkeypatch.setattr(constants, "FABRIC_CLOUD", "gcchigh")
+    endpoint._get_token()
+
+    assert mock_token_credential.get_token.call_count == 2
+    for call in mock_token_credential.get_token.call_args_list:
+        assert call.args == ("https://api.fabric.microsoft.com/.default",)

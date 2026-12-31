@@ -663,6 +663,74 @@ class TestConfigValidator:
 
         assert self.validator.errors == []
 
+    def test_validate_constants_fabric_cloud_valid(self):
+        """Test FABRIC_CLOUD accepts a supported cloud, flat or per environment."""
+        self.validator._validate_constants_section({"FABRIC_CLOUD": "gcchigh"})
+        self.validator._validate_constants_section({"FABRIC_CLOUD": {"dev": "public", "prod": "bleu"}})
+
+        assert self.validator.errors == []
+
+    def test_validate_constants_fabric_cloud_invalid(self):
+        """Test FABRIC_CLOUD rejects an unsupported cloud."""
+        self.validator._validate_constants_section({"FABRIC_CLOUD": "moon"})
+
+        assert len(self.validator.errors) == 1
+        assert "constants.FABRIC_CLOUD" in self.validator.errors[0]
+
+    def test_validate_constants_url_checked_against_config_cloud(self):
+        """Test URL constants are validated against the FABRIC_CLOUD set in the same config."""
+        self.validator._validate_constants_section({
+            "FABRIC_CLOUD": "gcchigh",
+            "FABRIC_API_ROOT_URL": "https://highapi.fabric.microsoft.us",
+        })
+        assert self.validator.errors == []
+
+        self.validator._validate_constants_section({
+            "FABRIC_CLOUD": "gcchigh",
+            "FABRIC_API_ROOT_URL": "https://api.fabric.microsoft.com",
+        })
+        assert len(self.validator.errors) == 1
+        assert "not a 'gcchigh' cloud host" in self.validator.errors[0]
+
+    def test_validate_constants_url_checked_against_environment_cloud(self):
+        """Test per-environment URL constants use the cloud selected for that environment."""
+        constants_dict = {
+            "FABRIC_CLOUD": {"dev": "public", "prod": "bleu"},
+            "FABRIC_API_ROOT_URL": {
+                "dev": "https://api.fabric.microsoft.com",
+                "prod": "https://api.fabric.sovcloud-api.fr",
+            },
+        }
+
+        self.validator._validate_constants_section(constants_dict)
+
+        assert self.validator.errors == []
+
+    def test_validate_constants_flat_url_uses_target_environment_cloud(self):
+        """Test a flat URL constant is validated against the cloud of the environment being deployed."""
+        constants_dict = {
+            "FABRIC_CLOUD": {"dev": "public", "prod": "gcchigh"},
+            "FABRIC_API_ROOT_URL": "https://highapi.fabric.microsoft.us",
+        }
+
+        self.validator.environment = "prod"
+        self.validator._validate_constants_section(constants_dict)
+        assert self.validator.errors == []
+
+        self.validator.environment = "dev"
+        self.validator._validate_constants_section(constants_dict)
+        assert len(self.validator.errors) == 1
+        assert "invalid hostname" in self.validator.errors[0]
+
+    def test_validate_constants_url_skipped_when_cloud_invalid(self):
+        """Test an invalid FABRIC_CLOUD is reported once, without extra URL errors."""
+        self.validator._validate_constants_section({
+            "FABRIC_CLOUD": "moon",
+            "FABRIC_API_ROOT_URL": "https://api.fabric.microsoft.com",
+        })
+
+        assert len(self.validator.errors) == 1
+
     def test_validate_constants_dict_non_url_constant_skips_url_validation(self):
         """Test _validate_constants_section skips URL validation for non-URL constants."""
         constants_dict = {"ACCEPTED_ITEM_TYPES": ["Notebook", "DataPipeline"]}
