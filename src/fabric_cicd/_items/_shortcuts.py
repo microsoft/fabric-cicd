@@ -78,6 +78,7 @@ class ShortcutPublisher(Publisher):
             shortcut_paths: The list of shortcut paths to unpublish.
         """
         for deployed_shortcut_path in shortcut_paths:
+            # Shortcut names may contain spaces or non-ASCII characters, which invoke() rejects unless percent-encoded
             # https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/delete-shortcut
             self.fabric_workspace_obj.endpoint.invoke(
                 method="DELETE",

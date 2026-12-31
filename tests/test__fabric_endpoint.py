@@ -418,6 +418,26 @@ def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
     mock_requests.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("url", "reason"),
+    [
+        ("https://user:secret@example.com/v1/workspaces", "invalid URL"),
+        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme"),
+    ],
+    ids=["userinfo", "query"],
+)
+def test_invoke_rejection_message_does_not_expose_url_secrets(setup_mocks, url, reason):
+    _, mock_requests = setup_mocks
+
+    with pytest.raises(InvokeError) as exc_info:
+        _mock_endpoint(mock_requests).invoke("GET", url)
+
+    message = str(exc_info.value)
+    assert reason in message
+    assert "secret" not in message
+    mock_requests.assert_not_called()
+
+
 def test_invoke_does_not_follow_redirects(setup_mocks):
     """Test invoke disables redirects and fails on a 3xx response."""
     _, mock_requests = setup_mocks

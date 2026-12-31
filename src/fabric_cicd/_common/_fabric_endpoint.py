@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Optional
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlsplit
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -237,22 +237,21 @@ def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
         page_url = f"{url}{separator}continuationToken={quote(unquote(continuation_token), safe='')}"
 
 
-def _url_origin(url: str) -> tuple[str, str, int]:
-    """
-    Returns the origin (scheme, lowercase host, effective port) of an absolute http(s) URL.
+def _sanitize_request_url(url: str) -> str:
+    """Return a display-safe URL containing only its scheme, host, and path."""
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        if not parsed.scheme or not hostname:
+            return "<unparseable URL>"
+        host = f"[{hostname}]" if ":" in hostname else hostname
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "<unparseable URL>"
 
-    Raises:
-        ValueError: If the URL is not an unambiguous absolute http(s) URL.
-    """
-    parsed = split_strict_url(url)
-    if parsed.scheme not in ("https", "http"):
-        msg = "URL must use the HTTPS scheme"
-        raise ValueError(msg)
-    if parsed.fragment or "#" in url:
-        msg = "URL must not contain a fragment"
-        raise ValueError(msg)
-    default_port = 443 if parsed.scheme == "https" else 80
-    return parsed.scheme, parsed.hostname, default_port if parsed.port is None else parsed.port
+    if port is not None:
+        host = f"{host}:{port}"
+    return f"{parsed.scheme}://{host}{parsed.path}"
 
 
 def _validate_request_url(url: str) -> None:
@@ -264,12 +263,20 @@ def _validate_request_url(url: str) -> None:
         ValueError: If the URL is not accepted.
     """
     try:
-        scheme, host, _ = _url_origin(url)
+        parsed = split_strict_url(url)
     except (TypeError, ValueError) as e:
-        msg = f"Refusing to send request to invalid URL '{url}': {e}."
+        safe_url = _sanitize_request_url(url)
+        msg = f"Refusing to send request to invalid URL '{safe_url}': URL could not be parsed or is ambiguous."
         raise ValueError(msg) from e
-    if scheme != "https" and host not in _LOOPBACK_HOSTS:
-        msg = f"Refusing to send request to '{url}': URL must use the HTTPS scheme."
+    safe_url = _sanitize_request_url(url)
+    if parsed.scheme not in ("https", "http"):
+        msg = f"Refusing to send request to invalid URL '{safe_url}': URL must use the HTTPS scheme."
+        raise ValueError(msg)
+    if parsed.fragment or "#" in url:
+        msg = f"Refusing to send request to invalid URL '{safe_url}': URL must not contain a fragment."
+        raise ValueError(msg)
+    if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
+        msg = f"Refusing to send request to '{safe_url}': URL must use the HTTPS scheme."
         raise ValueError(msg)
 
 
