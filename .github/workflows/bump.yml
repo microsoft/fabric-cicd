@@ -28,15 +28,27 @@ jobs:
             - name: Get PR Information
               id: pr-info
               uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              env:
+                  PR_NUMBER: ${{ inputs.pr_number }}
               with:
                   script: |
-                      const prNumber = parseInt('${{ github.event.inputs.pr_number }}');
+                      const input = process.env.PR_NUMBER;
+                      const prNumber = Number(input);
+                      if (!input || /\D/.test(input) || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+                          core.setFailed('PR number must be a positive integer.');
+                          return;
+                      }
 
                       const { data: pr } = await github.rest.pulls.get({
                           owner: context.repo.owner,
                           repo: context.repo.repo,
                           pull_number: prNumber
                       });
+
+                      if (!pr.merged || pr.base.ref !== 'main' || !pr.merge_commit_sha) {
+                          core.setFailed(`PR #${prNumber} must be merged into main.`);
+                          return;
+                      }
 
                       console.log(`PR #${prNumber}: ${pr.title}`);
                       console.log(`Merge commit SHA: ${pr.merge_commit_sha}`);
@@ -67,19 +79,24 @@ jobs:
 
                   if [[ "$PR_TITLE" =~ $VERSION_REGEX ]]; then
                     echo "✅ PR title matches version format: $PR_TITLE"
-                    echo "is_version_bump=true" >> $GITHUB_OUTPUT
+                    echo "is_version_bump=true" >> "$GITHUB_OUTPUT"
                   else
                     echo "ℹ️ PR title does not match version format: $PR_TITLE"
-                    echo "is_version_bump=false" >> $GITHUB_OUTPUT
+                    echo "is_version_bump=false" >> "$GITHUB_OUTPUT"
                   fi
 
     bump-version:
         name: Bump Version
-        needs: [validate-version-bump]
+        needs: [get-pr-details, validate-version-bump]
         if: |
-            (github.event_name == 'workflow_dispatch') ||
-            (github.event_name == 'pull_request' && github.event.pull_request.merged == true && needs.validate-version-bump.outputs.is_version_bump == 'true')
+            !cancelled() && needs.validate-version-bump.result == 'success' &&
+            ((github.event_name == 'workflow_dispatch' && needs.get-pr-details.result == 'success') ||
+            (github.event_name == 'pull_request' && github.event.pull_request.merged == true && needs.validate-version-bump.outputs.is_version_bump == 'true'))
         runs-on: ubuntu-latest
+        # Serialize tag checks, tag pushes and release creation across runs
+        concurrency:
+            group: fabric-cicd-release
+            cancel-in-progress: false
         steps:
             - name: Generate GitHub App Token
               id: app-token
@@ -96,46 +113,76 @@ jobs:
 
             - name: Extract version
               id: version-check
+              env:
+                  COMMIT_SHA: ${{ needs.get-pr-details.outputs.pr_head_sha }}
+                  PR_NUMBER: ${{ inputs.pr_number }}
               run: |
                   # Determine which commit to get version from
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    COMMIT_SHA="${{ needs.get-pr-details.outputs.pr_head_sha }}"
+                  if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+                    if [[ ! "$COMMIT_SHA" =~ ^[0-9a-fA-F]{40}$ ]]; then
+                      echo "::error::Expected a 40-character hexadecimal merge commit SHA."
+                      exit 1
+                    fi
                     git fetch origin "$COMMIT_SHA"
-                    CONSTANTS_VERSION=$(git show ${COMMIT_SHA}:src/fabric_cicd/constants.py | grep -oP '(?<=^VERSION = ").*(?=")')
-                  else
-                    # For pull_request events, use current working directory (HEAD)
-                    CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' src/fabric_cicd/constants.py)
+                    # Tag and release from the merge commit, not the dispatched ref
+                    git checkout --detach "$COMMIT_SHA"
                   fi
 
-                  echo "Version: $CONSTANTS_VERSION"
-
-                  if [ -z "$CONSTANTS_VERSION" ]; then
-                    echo "ERROR: Could not extract version from constants.py"
+                  if ! CONSTANTS_VERSION=$(grep -oP '(?<=^VERSION = ").*(?=")' src/fabric_cicd/constants.py) ||
+                     [[ ! "$CONSTANTS_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+                    echo "::error::Expected a single X.Y.Z version in constants.py."
                     exit 1
                   fi
 
-                  echo "version_number=$CONSTANTS_VERSION" >> $GITHUB_OUTPUT
-                  echo "version_tag=v$CONSTANTS_VERSION" >> $GITHUB_OUTPUT
+                  echo "Version: $CONSTANTS_VERSION"
+                  echo "version_number=$CONSTANTS_VERSION" >> "$GITHUB_OUTPUT"
+                  echo "version_tag=v$CONSTANTS_VERSION" >> "$GITHUB_OUTPUT"
 
                   # Log trigger type
-                  if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-                    echo "🚀 Manual trigger for PR #${{ github.event.inputs.pr_number }}"
-                  elif [ "${{ github.event_name }}" = "pull_request" ]; then
+                  if [ "$GITHUB_EVENT_NAME" = "workflow_dispatch" ]; then
+                    echo "🚀 Manual trigger for PR #$PR_NUMBER"
+                  elif [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
                     echo "🚀 PR merge trigger - validated version bump"
                   fi
 
             - name: Create tag if needed
               if: needs.validate-version-bump.outputs.is_version_bump == 'true'
               id: tag-creation
+              env:
+                  TAG_NAME: ${{ steps.version-check.outputs.version_tag }}
+                  VERSION_NUMBER: ${{ steps.version-check.outputs.version_number }}
               run: |
-                  TAG_NAME="${{ steps.version-check.outputs.version_tag }}"
                   echo "Checking tag: $TAG_NAME"
 
+                  git fetch --tags --force origin
+                  HIGHEST_TAG_VERSION=$(git tag -l 'v[0-9]*' | { grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true; } | sed 's/^v//' | sort -V | tail -n 1)
+
+                  LS_REMOTE_STATUS=0
+                  git ls-remote --tags --exit-code origin "refs/tags/$TAG_NAME" > /dev/null || LS_REMOTE_STATUS=$?
+                  if [ "$LS_REMOTE_STATUS" -eq 0 ]; then
+                    git fetch --force origin "refs/tags/$TAG_NAME:refs/tags/$TAG_NAME"
+                  elif [ "$LS_REMOTE_STATUS" -ne 2 ]; then
+                    echo "::error::Could not query remote tag $TAG_NAME."
+                    exit 1
+                  fi
+
                   # Check if tag exists locally or remotely
-                  if git tag -l | grep -q "^$TAG_NAME$" || git ls-remote --tags origin | grep -q "refs/tags/$TAG_NAME$"; then
+                  if git show-ref --verify --quiet "refs/tags/$TAG_NAME"; then
+                    TAG_COMMIT=$(git rev-parse "refs/tags/$TAG_NAME^{commit}")
+                    HEAD_COMMIT=$(git rev-parse HEAD)
+                    if [ "$TAG_COMMIT" != "$HEAD_COMMIT" ]; then
+                      echo "::error::Tag $TAG_NAME points to $TAG_COMMIT, expected $HEAD_COMMIT."
+                      exit 1
+                    fi
                     echo "ℹ️ Tag $TAG_NAME already exists, will proceed with existing tag"
-                    echo "tag_created=false" >> $GITHUB_OUTPUT
+                    echo "tag_created=false" >> "$GITHUB_OUTPUT"
                   else
+                    # A new tag runs the tagged commit's publish_docs.yml, which may move `latest` docs backwards
+                    if [ "$(printf '%s\n%s\n' "${HIGHEST_TAG_VERSION:-0.0.0}" "$VERSION_NUMBER" | sort -V | tail -n 1)" != "$VERSION_NUMBER" ]; then
+                      echo "::error::$TAG_NAME is older than v$HIGHEST_TAG_VERSION. This workflow does not support historical release tags."
+                      exit 1
+                    fi
+
                     echo "✅ Tag $TAG_NAME does not exist, creating new tag"
                     
                     # Configure git
@@ -146,16 +193,19 @@ jobs:
                     git tag "$TAG_NAME"
                     git push origin "$TAG_NAME"
                     echo "✅ Created and pushed tag: $TAG_NAME"
-                    echo "tag_created=true" >> $GITHUB_OUTPUT
+                    echo "tag_created=true" >> "$GITHUB_OUTPUT"
                   fi
 
             - name: Create GitHub Release
               if: needs.validate-version-bump.outputs.is_version_bump == 'true'
               uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+              env:
+                  TAG_NAME: ${{ steps.version-check.outputs.version_tag }}
+                  VERSION_NUMBER: ${{ steps.version-check.outputs.version_number }}
               with:
                   github-token: ${{ steps.app-token.outputs.token }}
                   script: |
-                      const tagName = '${{ steps.version-check.outputs.version_tag }}';
+                      const { TAG_NAME: tagName, VERSION_NUMBER: versionNumber } = process.env;
 
                       try {
                         // Check if release already exists
@@ -177,7 +227,6 @@ jobs:
                         }
 
                         // Extract changelog content for new release
-                        const versionNumber = '${{ steps.version-check.outputs.version_number }}';
                         const fs = require('fs');
                         const path = 'docs/changelog.md';
                         
@@ -216,6 +265,26 @@ jobs:
                           console.log('Changelog file not found');
                         }
 
+                        // Mark Latest only if newer than every published stable release
+                        const parseVersion = (tag) => {
+                          const match = /^v(\d+)\.(\d+)\.(\d+)$/.exec(tag);
+                          return match ? match.slice(1).map(Number) : null;
+                        };
+                        const compareVersions = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
+                        const currentVersion = parseVersion(tagName);
+                        const releases = await github.paginate(github.rest.repos.listReleases, {
+                          owner: context.repo.owner,
+                          repo: context.repo.repo,
+                          per_page: 100
+                        });
+                        const isNewest = releases
+                          .filter((r) => !r.draft && !r.prerelease)
+                          .map((r) => parseVersion(r.tag_name))
+                          .filter(Boolean)
+                          .every((v) => compareVersions(currentVersion, v) > 0);
+                        const makeLatest = isNewest ? 'true' : 'false';
+                        console.log(`make_latest: ${makeLatest}`);
+
                         // Create new release
                         const release = await github.rest.repos.createRelease({
                           owner: context.repo.owner,
@@ -223,6 +292,7 @@ jobs:
                           tag_name: tagName,
                           name: tagName,
                           body: changelogContent,
+                          make_latest: makeLatest,
                           draft: false,
                           prerelease: false
                         });
