@@ -133,7 +133,7 @@ def validate_api_url(url: str, label: str) -> str:
         raise InputError(msg, logger)
 
     if not url.lower().startswith("https://"):
-        msg = f"Invalid or missing scheme in '{label}': '{url}'. URL must use HTTPS scheme."
+        msg = f"Invalid or missing scheme in '{label}'. URL must use HTTPS scheme."
         raise InputError(msg, logger)
 
     try:
