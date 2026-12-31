@@ -6,9 +6,6 @@
 import logging
 import os
 import re
-from urllib.parse import SplitResult, urlsplit
-
-from urllib3.util import parse_url
 
 from fabric_cicd._common._exceptions import InputError
 
@@ -27,13 +24,6 @@ def is_env_flag_enabled(env_var: str) -> bool:
 _VALID_HOSTNAME_REGEX = re.compile(
     r"\A([A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE
 )
-
-# Hostnames made of ASCII labels only
-_DNS_HOSTNAME_REGEX = re.compile(r"\A[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*\Z")
-
-# Whitespace, control characters and backslashes are not allowed anywhere in a URL
-_FORBIDDEN_URL_CHARS_REGEX = re.compile(r"[\s\\\x00-\x1f\x7f]")
-
 
 # Regular expression for valid GUIDs with dashes
 VALID_GUID_REGEX = r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
@@ -62,64 +52,10 @@ _HEADER_VALUE_CONTROL_REGEX = re.compile(r"[\x00-\x08\x0a-\x1f\x7f]")
 _HEADER_NAME_REGEX = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 
 
-def split_strict_url(url: str) -> SplitResult:
-    """
-    Splits an absolute URL, rejecting forms that URL parsers may interpret differently.
-    Rejects non-ASCII characters, whitespace, control characters, backslashes, user information,
-    and invalid ports. Accepts ASCII DNS-style hostnames and bracketed IPv6 literals without
-    a zone ID, and requires urllib3 (used by requests) to resolve the same scheme, host and port
-    as ``urllib.parse``.
-
-    Args:
-        url: The URL string to split.
-
-    Returns:
-        SplitResult: The split URL.
-
-    Raises:
-        ValueError: If the URL is not accepted.
-    """
-    if not isinstance(url, str) or not url.isascii() or _FORBIDDEN_URL_CHARS_REGEX.search(url):
-        msg = "URL must contain only printable ASCII characters without whitespace or backslashes"
-        raise ValueError(msg)
-
-    parsed = urlsplit(url)
-    if "@" in parsed.netloc:
-        msg = "URL must not contain user information"
-        raise ValueError(msg)
-
-    port = parsed.port  # Raises ValueError for invalid ports
-    hostname = parsed.hostname or ""
-    is_ipv6_literal = parsed.netloc.startswith("[") and ":" in hostname and "%" not in hostname
-    if not is_ipv6_literal and not _DNS_HOSTNAME_REGEX.match(hostname):
-        msg = f"URL has an invalid hostname: '{hostname}'"
-        raise ValueError(msg)
-
-    try:
-        cross_check = parse_url(url)
-    except Exception as e:
-        msg = "URL could not be parsed"
-        raise ValueError(msg) from e
-    # urllib3 retains the brackets that urlsplit strips from IPv6 literals
-    expected_host = f"[{hostname}]" if is_ipv6_literal else hostname
-    if (
-        cross_check.auth is not None
-        or (cross_check.scheme or "").lower() != parsed.scheme.lower()
-        or (cross_check.host or "").lower() != expected_host.lower()
-        or cross_check.port != port
-    ):
-        msg = "URL is ambiguous"
-        raise ValueError(msg)
-
-    return parsed
-
-
 def validate_api_url(url: str, label: str) -> str:
     """
     Validates an API root URL string.
-    Validates the value is non-empty, is an unambiguous URL, the scheme is https, the hostname
-    matches allowed patterns, and no user information, port (other than 443), path, query or
-    fragment is present.
+    Validates an HTTPS URL whose hostname matches the allowed Fabric or Power BI API patterns.
 
     Args:
         url: The URL string to validate.
@@ -128,39 +64,37 @@ def validate_api_url(url: str, label: str) -> str:
     Returns:
         str: The validated URL in canonical form (``https://<hostname>``).
     """
-    if not url.strip():
+    if not isinstance(url, str) or not url.strip():
         msg = f"'{label}' must resolve to a non-empty string."
         raise InputError(msg, logger)
 
-    if not url.lower().startswith("https://"):
+    normalized_url = url.strip()
+    if not normalized_url.lower().startswith("https://"):
         msg = f"Invalid or missing scheme in '{label}'. URL must use HTTPS scheme."
         raise InputError(msg, logger)
 
-    try:
-        parsed = split_strict_url(url)
-    except ValueError as e:
-        msg = f"'{label}' is not a valid root URL: {e}."
-        raise InputError(msg, logger) from e
+    hostname = normalized_url[len("https://") :]
+    if hostname.endswith("/"):
+        hostname = hostname[:-1]
+    if hostname.endswith(":443"):
+        hostname = hostname[:-4]
 
-    hostname = parsed.hostname or ""
-
-    if not _VALID_HOSTNAME_REGEX.match(hostname):
-        msg = f"'{label}' has invalid hostname: {hostname}"
+    if not hostname.isascii() or not _VALID_HOSTNAME_REGEX.fullmatch(hostname):
+        msg = (
+            f"'{label}' has an invalid hostname. Expected https://<host> where <host> is a Fabric or Power BI API "
+            "hostname, with no path, other port, query, fragment, or credentials."
+        )
         raise InputError(msg, logger)
 
-    if parsed.port not in (None, 443):
-        msg = f"'{label}' must not specify a port. Got port: {parsed.port}"
-        raise InputError(msg, logger)
+    return f"https://{hostname.lower()}"
 
-    if parsed.path and parsed.path not in ("", "/"):
-        msg = f"'{label}' should be a root URL without path components. Got path: '{parsed.path}'"
-        raise InputError(msg, logger)
 
-    if "?" in url or "#" in url:
-        msg = f"'{label}' should be a root URL without query or fragment components."
-        raise InputError(msg, logger)
+def validate_api_root_constants() -> None:
+    """Validate and normalize the configured API root constants, including direct assignments."""
+    import fabric_cicd.constants as constants
 
-    return f"https://{hostname}"
+    constants.DEFAULT_API_ROOT_URL = validate_api_url(constants.DEFAULT_API_ROOT_URL, "constants.DEFAULT_API_ROOT_URL")
+    constants.FABRIC_API_ROOT_URL = validate_api_url(constants.FABRIC_API_ROOT_URL, "constants.FABRIC_API_ROOT_URL")
 
 
 def validate_env_var_api_url(env_var_name: str, default_value: str) -> str:

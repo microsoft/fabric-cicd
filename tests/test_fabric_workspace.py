@@ -1585,6 +1585,20 @@ def test_no_token_credential_raises_error(temp_workspace_dir, valid_workspace_id
     assert "token_credential" in str(exc_info.value)
 
 
+def test_invalid_api_root_assigned_in_code_raises_before_workspace_setup(temp_workspace_dir, valid_workspace_id, monkeypatch):
+    """Test invalid API roots assigned directly in code fail during workspace initialization."""
+    from fabric_cicd._common._exceptions import InputError
+
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "http://api.powerbi.com")
+
+    with pytest.raises(InputError, match="Invalid or missing scheme in 'constants.DEFAULT_API_ROOT_URL'"):
+        FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+
 def test_base_api_url_kwarg_raises_error(temp_workspace_dir, valid_workspace_id):
     """Test that passing base_api_url as kwarg raises an error."""
     from fabric_cicd._common._exceptions import InputError

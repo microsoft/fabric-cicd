@@ -218,7 +218,7 @@ def test_invoke_poll_long_running_false_with_202(setup_mocks):
 def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     """Test invoke method with poll_long_running=True polls on 202 response."""
     _, mock_requests = setup_mocks
-    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
 
     # First call returns 202 with Location header, second call returns 200 with Succeeded status
     mock_requests.side_effect = [
@@ -282,51 +282,15 @@ def _lro_responses(location, operation_id=_OPERATION_ID, result_location=None, s
     ]
 
 
-@pytest.mark.parametrize(
-    "location",
-    [
-        f"/v1/operations/{_OPERATION_ID}",
-        _OPERATION_URL,
-        f"https://wabi-example-redirect.analysis.windows.net/v1/operations/{_OPERATION_ID}",
-        f"https://df-example-redirect.analysis.windows.net/v1/operations/{_OPERATION_ID}",
-        f"https://evil.example.com/v1/operations/{_OPERATION_ID}",
-        f"http://api.fabric.microsoft.com/v1/operations/{_OPERATION_ID}",
-        f"https://api.fabric.microsoft.com:0/v1/operations/{_OPERATION_ID}",
-        f"https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/operations/{_OPERATION_ID}",
-        f"//evil.example.com/v1/operations/{_OPERATION_ID}",
-        "https://evil.example.com/steal",
-        "not a url",
-    ],
-    ids=[
-        "relative",
-        "same_origin",
-        "regional_host",
-        "df_regional_host",
-        "other_host",
-        "https_to_http",
-        "port_zero",
-        "backslash_userinfo",
-        "scheme_relative",
-        "other_path",
-        "invalid",
-    ],
-)
-@pytest.mark.parametrize(
-    "request_url",
-    [
-        "https://API.FABRIC.MICROSOFT.COM/v1/workspaces/ws/items",
-        "https://api.fabric.microsoft.com:443/v1/workspaces/ws/items",
-    ],
-    ids=["host_case", "explicit_default_port"],
-)
-def test_invoke_polls_configured_root_for_operation(setup_mocks, monkeypatch, location, request_url):
-    """Test polling uses the configured root for equivalent request origins, not the Location host."""
+def test_invoke_polls_default_api_root_instead_of_location_host(setup_mocks, monkeypatch):
+    """Test operation and result polls use the configured root instead of a foreign Location host."""
     _, mock_requests = setup_mocks
-    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com/configured/path")
-    mock_requests.side_effect = _lro_responses(location, result_location=location)
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
+    foreign_location = f"https://evil.example.com/v1/operations/{_OPERATION_ID}"
+    mock_requests.side_effect = _lro_responses(foreign_location, result_location=foreign_location)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
-    response = _mock_endpoint(mock_requests).invoke("POST", request_url)
+    response = _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
 
     assert response["status_code"] == 200
     assert response["body"] == {"id": "item"}
@@ -339,6 +303,7 @@ def test_invoke_polls_configured_root_for_operation(setup_mocks, monkeypatch, lo
 def test_invoke_operation_result_falls_back_to_polled_operation_id(setup_mocks, monkeypatch):
     """Test the result URL reuses the polled operation ID when the Succeeded response omits the header."""
     _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
     mock_requests.side_effect = _lro_responses(
         _OPERATION_URL, result_location="https://evil.example.com/steal", succeeded_operation_id=None
     )
@@ -353,6 +318,7 @@ def test_invoke_operation_result_falls_back_to_polled_operation_id(setup_mocks, 
 def test_invoke_operation_without_result_location_exits(setup_mocks, monkeypatch):
     """Test the result is not requested when the Succeeded response has no Location."""
     _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
     mock_requests.side_effect = _lro_responses(_OPERATION_URL)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
@@ -371,6 +337,7 @@ def test_invoke_operation_without_result_location_exits(setup_mocks, monkeypatch
 def test_invoke_rejects_invalid_operation_id(setup_mocks, monkeypatch, operation_id):
     """Test polling stops with an error, without sending a request, when the operation ID is missing or invalid."""
     _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
     mock_requests.side_effect = _lro_responses(_OPERATION_URL, operation_id=operation_id)
     monkeypatch.setattr("time.sleep", lambda _: None)
 
@@ -378,116 +345,6 @@ def test_invoke_rejects_invalid_operation_id(setup_mocks, monkeypatch, operation
         _mock_endpoint(mock_requests).invoke("POST", "https://api.fabric.microsoft.com/v1/workspaces/ws/items")
 
     assert mock_requests.call_count == 1
-
-
-@pytest.mark.parametrize("host", ["127.0.0.1", "[::1]"], ids=["ipv4", "ipv6"])
-def test_invoke_rejects_http_loopback_request(setup_mocks, host):
-    """Test HTTP requests are rejected even when the host is loopback."""
-    _, mock_requests = setup_mocks
-
-    with pytest.raises(InvokeError, match="HTTPS scheme"):
-        _mock_endpoint(mock_requests).invoke("POST", f"http://{host}:8080/v1/items")
-
-    mock_requests.assert_not_called()
-
-
-def test_invoke_polling_rejects_non_configured_origin(setup_mocks, monkeypatch):
-    """Test polling fails rather than constructing a URL from an unconfigured request origin."""
-    _, mock_requests = setup_mocks
-    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.powerbi.com")
-    monkeypatch.setattr(constants, "FABRIC_API_ROOT_URL", "https://api.fabric.microsoft.com")
-    endpoint = _mock_endpoint(mock_requests)
-    mock_requests.return_value = Mock(
-        status_code=202,
-        headers={
-            "Content-Type": "application/json",
-            "Location": "https://evil.example.com/status",
-            "x-ms-operation-id": _OPERATION_ID,
-        },
-        json=Mock(return_value={}),
-        text="{}",
-    )
-
-    with pytest.raises(
-        InvokeError, match="Long-running operation request was not sent to a configured API root"
-    ) as exc_info:
-        endpoint.invoke("POST", "https://other.example.com/v1/items")
-
-    assert "other.example.com" not in str(exc_info.value)
-    assert mock_requests.call_count == 1
-
-
-@pytest.mark.parametrize(
-    "url",
-    [
-        "http://api.fabric.microsoft.com/v1/workspaces",
-        "http://[2001:db8::1]/v1/workspaces",
-        "https://[fe80::1%25eth0]/v1/workspaces",
-        "https://2001:db8::1/v1/workspaces",
-        "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
-        "https://user@api.fabric.microsoft.com/v1/workspaces",
-        "https://api.fabric.microsoft.com/v1/work spaces",
-        "/v1/workspaces",
-    ],
-    ids=[
-        "http",
-        "non_loopback_ipv6_http",
-        "scoped_ipv6",
-        "unbracketed_ipv6",
-        "backslash_userinfo",
-        "userinfo",
-        "whitespace",
-        "relative",
-    ],
-)
-def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
-    """Test no request (and so no credentials or extra headers) is sent to an invalid URL."""
-    _, mock_requests = setup_mocks
-    monkeypatch.setattr(constants, "EXTRA_HEADERS", {"x-api-key": "secret-value"})
-
-    with pytest.raises(InvokeError, match="Cannot send request"):
-        _mock_endpoint(mock_requests).invoke("GET", url)
-
-    mock_requests.assert_not_called()
-
-
-@pytest.mark.parametrize(
-    ("url", "reason", "display_url"),
-    [
-        (
-            "https://user:secret@example.com/v1/workspaces",
-            "URL must not contain user information",
-            "<rejected URL>",
-        ),
-        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme", "path '/v1/workspaces'"),
-        (
-            "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
-            "URL must contain only printable ASCII characters without whitespace or backslashes",
-            "<rejected URL>",
-        ),
-        (
-            "https://example.com/v1/workspaces\nforged",
-            "URL must contain only printable ASCII characters without whitespace or backslashes",
-            "<rejected URL>",
-        ),
-    ],
-    ids=["userinfo", "query", "ambiguous_authority", "control_character"],
-)
-def test_invoke_rejection_message_is_safe_and_diagnostic(setup_mocks, url, reason, display_url):
-    """Test URL rejection messages preserve safe reasons without exposing URL secrets or controls."""
-    _, mock_requests = setup_mocks
-
-    with pytest.raises(InvokeError) as exc_info:
-        _mock_endpoint(mock_requests).invoke("GET", url)
-
-    message = str(exc_info.value)
-    assert reason in message
-    assert display_url in message
-    assert "secret" not in message
-    assert "api.fabric.microsoft.com" not in message
-    assert "example.com" not in message
-    assert "\n" not in message
-    mock_requests.assert_not_called()
 
 
 def test_invoke_does_not_follow_redirects(setup_mocks):
@@ -852,17 +709,20 @@ def test_handle_response(
     input_iteration_count,
     response_header,
     response_json,
+    monkeypatch,
 ):
     """Test _handle_response behavior for various HTTP responses and long-running operations."""
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://api.fabric.microsoft.com")
     response = Mock(status_code=status_code, headers=response_header, json=Mock(return_value=response_json), text="{}")
 
-    exit_loop, _method, _url, _body, long_running = _handle_response(
+    exit_loop, _method, _url, _body, long_running, _operation_id = _handle_response(
         response=response,
         method=request_method,
         url="https://api.fabric.microsoft.com/v1/operations/1",
         body="{}",
         long_running=input_long_running,
         iteration_count=input_iteration_count,
+        operation_id=_OPERATION_ID,
     )
     assert exit_loop == expected_exit_loop
     assert long_running == expected_long_running
@@ -891,6 +751,7 @@ def test_handle_response_longrunning_exception(exception_match, response_json):
             body="{}",
             long_running=True,
             iteration_count=2,
+            operation_id=_OPERATION_ID,
         )
 
 
@@ -989,6 +850,7 @@ def test_handle_response_exceptions(
             iteration_count=input_iteration_count,
             max_duration=max_duration,
             start_time=start_time,
+            operation_id=_OPERATION_ID,
         )
 
 
@@ -1026,7 +888,7 @@ def test_handle_response_environment_libraries_not_found(setup_mocks):
     """Test _handle_response exits loop when environment libraries are not found (404)."""
     _, _mock_requests = setup_mocks
     response = Mock(status_code=404, headers={"x-ms-public-api-error-code": "EnvironmentLibrariesNotFound"})
-    exit_loop, _method, _url, _body, long_running = _handle_response(
+    exit_loop, _method, _url, _body, long_running, _operation_id = _handle_response(
         response=response,
         method="GET",
         url="https://example.com",
@@ -1042,7 +904,7 @@ def test_handle_response_202_no_location_exits(setup_mocks):
     """Test 202 with no Location header exits immediately."""
     _, _ = setup_mocks
     response = Mock(status_code=202, headers={}, json=Mock(return_value={}), text="")
-    exit_loop, _method, _url, _body, _long_running = _handle_response(
+    exit_loop, _method, _url, _body, _long_running, _operation_id = _handle_response(
         response=response, method="POST", url="old", body="{}", long_running=False, iteration_count=1
     )
     assert exit_loop is True

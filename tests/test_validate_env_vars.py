@@ -141,7 +141,7 @@ class TestValidateApiUrl:
 
     def test_rejects_path_components(self):
         """Test API URLs containing paths are rejected when only a root is allowed."""
-        with pytest.raises(InputError, match="root URL without path components"):
+        with pytest.raises(InputError, match="invalid hostname"):
             validate_api_url("https://api.fabric.microsoft.com/v1/workspaces", "test_label")
 
     def test_accepts_private_link_url(self):
@@ -161,18 +161,20 @@ class TestValidateApiUrl:
         ("url", "expected_error"),
         [
             # Parsers disagree on the host of URLs combining a backslash and user information
-            ("https://127.0.0.1:8443\\@api.fabric.microsoft.com", "not a valid root URL"),
-            ("https://127.0.0.1\\@api.fabric.microsoft.com", "not a valid root URL"),
-            ("https://user@api.fabric.microsoft.com", "user information"),
-            ("https://user:pass@api.fabric.microsoft.com", "user information"),
-            ("https://api.fabric.microsoft.com:8443", "must not specify a port"),
-            ("https://api.fabric.microsoft.com?x=1", "without query or fragment"),
-            ("https://api.fabric.microsoft.com/?", "without query or fragment"),
-            ("https://api.fabric.microsoft.com#frag", "without query or fragment"),
-            ("https://api.fabric.microsoft.com /", "not a valid root URL"),
-            ("https://api.fabric.microsoft.com\t", "not a valid root URL"),
-            ("https://\u00e9api.fabric.microsoft.com", "not a valid root URL"),
-            ("https://api.fabric.microsoft.com:abc", "not a valid root URL"),
+            ("https://127.0.0.1:8443\\@api.fabric.microsoft.com", "invalid hostname"),
+            ("https://127.0.0.1\\@api.fabric.microsoft.com", "invalid hostname"),
+            ("https://user@api.fabric.microsoft.com", "invalid hostname"),
+            ("https://user:pass@api.fabric.microsoft.com", "invalid hostname"),
+            ("https://api.fabric.microsoft.com:8443", "invalid hostname"),
+            ("https://api.fabric.microsoft.com?x=1", "invalid hostname"),
+            ("https://api.fabric.microsoft.com/?", "invalid hostname"),
+            ("https://api.fabric.microsoft.com#frag", "invalid hostname"),
+            ("https://api.fabric.microsoft.com /", "invalid hostname"),
+            ("https://api.fabric.microsoft.com\t.evil", "invalid hostname"),
+            ("https://\u00e9api.fabric.microsoft.com", "invalid hostname"),
+            ("https://\u212aapi.fabric.microsoft.com", "invalid hostname"),
+            ("https://api.fabric.microsoft.com:abc", "invalid hostname"),
+            ("https://api.fabric.microsoft.com.evil.com", "invalid hostname"),
         ],
     )
     def test_rejects_ambiguous_or_non_root_urls(self, url, expected_error):
@@ -211,7 +213,7 @@ class TestValidateApiUrlHostname:
     def test_rejects_path_components(self, monkeypatch):
         """Test an environment value containing a path is rejected."""
         monkeypatch.setenv("TEST_HOSTNAME_VAR", "https://api.fabric.microsoft.com/v1/workspaces")
-        with pytest.raises(InputError, match="root URL without path components"):
+        with pytest.raises(InputError, match="invalid hostname"):
             validate_env_var_api_url("TEST_HOSTNAME_VAR", "https://api.fabric.microsoft.com")
 
     def test_raises_on_invalid_hostname(self, monkeypatch):

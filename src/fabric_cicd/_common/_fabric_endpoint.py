@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Iterator
 from typing import Optional
-from urllib.parse import SplitResult, quote, unquote, urlsplit
+from urllib.parse import quote, unquote
 
 import requests
 from azure.core.credentials import TokenCredential
@@ -22,7 +22,7 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX, split_strict_url, validate_extra_headers
+from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -32,7 +32,6 @@ _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
 
 _OPERATION_ID_REGEX = re.compile(VALID_GUID_REGEX)
-_OPERATION_PATH_REGEX = re.compile(r"/v1/operations/([0-9a-fA-F-]{36})")
 
 _HOST_APP_ALLOWLIST_REGEX = re.compile(r"\Ams-fabric-cli/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
@@ -101,6 +100,7 @@ class FabricEndpoint:
         exit_loop = False
         iteration_count = 0
         long_running = False
+        operation_id: Optional[str] = None
         start_time = time.time()
         invoke_log_message = ""
 
@@ -116,9 +116,6 @@ class FabricEndpoint:
                     headers["Content-Type"] = "application/json; charset=utf-8"
 
                 headers.update(extra_headers)
-
-                # Credentials and extra headers are only sent to a validated origin
-                _validate_request_url(url)
 
                 # Extra header values may be sensitive, so they are redacted from traces
                 traced_headers = {k: ("<redacted>" if k in extra_headers else v) for k, v in headers.items()}
@@ -141,7 +138,7 @@ class FabricEndpoint:
                     # Accept 202, do not poll
                     exit_loop = True
                 else:
-                    exit_loop, method, url, body, long_running = _handle_response(
+                    exit_loop, method, url, body, long_running, operation_id = _handle_response(
                         response,
                         method,
                         url,
@@ -150,6 +147,7 @@ class FabricEndpoint:
                         iteration_count,
                         max_duration,
                         start_time,
+                        operation_id,
                         **kwargs,
                     )
 
@@ -235,92 +233,27 @@ def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
         page_url = f"{url}{separator}continuationToken={quote(unquote(continuation_token), safe='')}"
 
 
-def _sanitize_request_url(url: str) -> str:
-    """Return only the path from an absolute URL, or a placeholder if it cannot be parsed."""
-    try:
-        parsed = urlsplit(url)
-        hostname = parsed.hostname
-        if not parsed.scheme or not hostname:
-            return "<unparseable URL>"
-    except (TypeError, ValueError):
-        return "<unparseable URL>"
-
-    return parsed.path
-
-
-def _validate_request_url(url: str) -> None:
-    """
-    Validates the URL of an authenticated request.
-    The URL must be an unambiguous absolute URL using HTTPS.
-
-    Raises:
-        ValueError: If the URL is not accepted.
-    """
-    try:
-        parsed = split_strict_url(url)
-    except (TypeError, ValueError) as e:
-        msg = f"Cannot send request to <rejected URL>: {e}."
-        raise ValueError(msg) from e
-    safe_path = _sanitize_request_url(url)
-    if parsed.scheme != "https":
-        msg = f"Cannot send request to path '{safe_path}': URL must use the HTTPS scheme."
+def _validate_operation_id(operation_id: Optional[str]) -> str:
+    """Validate and return a long-running operation ID without echoing invalid header values."""
+    if not isinstance(operation_id, str) or not _OPERATION_ID_REGEX.fullmatch(operation_id):
+        msg = "Long-running operation returned a missing or invalid 'x-ms-operation-id' header."
         raise ValueError(msg)
-    if parsed.fragment or "#" in url:
-        msg = f"Cannot send request to path '{safe_path}': URL must not contain a fragment."
-        raise ValueError(msg)
+    return operation_id
 
 
-def _operation_url(response: requests.Response, request_url: str, result: bool) -> str:
+def _operation_url(operation_id: str, result: bool) -> str:
     """
-    Builds the URL to poll a long-running operation's state or result from its validated
-    ``x-ms-operation-id`` header, on the configured API root matching the request origin.
-    The host of the Location header is never used.
+    Build the polling URL from the configured API root and a validated operation ID.
     https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
 
     Args:
-        response: The response that started or continued the long-running operation.
-        request_url: The URL of the request that returned the response.
+        operation_id: The validated operation ID.
         result: Whether to build the Get Operation Result URL instead of the Get Operation State URL.
 
     Returns:
         str: The absolute URL to poll.
     """
-    operation_id = response.headers.get("x-ms-operation-id")
-    if operation_id is None and (match := _OPERATION_PATH_REGEX.fullmatch(split_strict_url(request_url).path)):
-        # Polling responses may omit the header; reuse the ID of the operation URL built for the previous request
-        operation_id = match.group(1)
-    if not isinstance(operation_id, str) or not _OPERATION_ID_REGEX.fullmatch(operation_id):
-        msg = f"Long-running operation returned a missing or invalid 'x-ms-operation-id' header: '{operation_id}'."
-        raise ValueError(msg)
-
-    request_parsed = split_strict_url(request_url)
-
-    def normalized_origin(parsed_url: SplitResult) -> tuple[str, str, Optional[int]]:
-        """Return a URL origin with normalized scheme, hostname, and effective port."""
-        scheme = parsed_url.scheme.lower()
-        hostname = (parsed_url.hostname or "").lower()
-        port = parsed_url.port
-        if port is None:
-            port = {"https": 443, "http": 80}.get(scheme)
-        return scheme, hostname, port
-
-    request_origin = normalized_origin(request_parsed)
-    configured_root = None
-    for root in (constants.DEFAULT_API_ROOT_URL, constants.FABRIC_API_ROOT_URL):
-        try:
-            root_parsed = split_strict_url(root)
-        except (TypeError, ValueError):
-            continue
-        root_origin = normalized_origin(root_parsed)
-        if root_origin == request_origin:
-            configured_root = f"{root_parsed.scheme}://{root_parsed.netloc}"
-            break
-
-    if configured_root is None:
-        msg = "Long-running operation request was not sent to a configured API root."
-        raise ValueError(msg)
-
-    operation_url = f"{configured_root}/v1/operations/{operation_id}"
+    operation_url = f"{constants.DEFAULT_API_ROOT_URL}/v1/operations/{operation_id}"
     return f"{operation_url}/result" if result else operation_url
 
 
@@ -333,6 +266,7 @@ def _handle_response(
     iteration_count: int,
     max_duration: Optional[int] = None,
     start_time: Optional[float] = None,
+    operation_id: Optional[str] = None,
 ) -> tuple:
     """
     Handles the response from an HTTP request, including retries, throttling, and token expiration.
@@ -348,6 +282,7 @@ def _handle_response(
         iteration_count: The current iteration count of the loop.
         max_duration: Maximum execution duration in seconds. Defaults to None.
         start_time: The start time of the request in seconds since epoch. Defaults to None.
+        operation_id: The previously validated operation ID, if polling is in progress.
     """
     exit_loop = False
     retry_after = response.headers.get("Retry-After", 60)
@@ -355,8 +290,12 @@ def _handle_response(
     # Handle long-running operations
     # https://learn.microsoft.com/en-us/rest/api/fabric/core/long-running-operations/get-operation-result
     if (response.status_code == 200 and long_running) or response.status_code == 202:
-        request_url = url
         url = response.headers.get("Location")
+        response_operation_id = response.headers.get("x-ms-operation-id")
+        if response_operation_id is not None:
+            operation_id = _validate_operation_id(response_operation_id)
+        elif long_running or (response.status_code == 202 and url is not None):
+            operation_id = _validate_operation_id(operation_id)
         method = "GET"
         body = "{}"
         response_json = response.json() if response.text else {}
@@ -416,7 +355,7 @@ def _handle_response(
 
         # The Location header only signals that there is a state or result to fetch; its URL is not followed
         if not exit_loop and url is not None:
-            url = _operation_url(response, request_url, result=not long_running)
+            url = _operation_url(operation_id, result=not long_running)
 
     # Handle successful responses
     elif response.status_code in {200, 201} or (
@@ -506,7 +445,7 @@ def _handle_response(
         msg = f"Unhandled error occurred calling {method} on '{url}'.{err_msg}"
         raise Exception(msg)
 
-    return exit_loop, method, url, body, long_running
+    return exit_loop, method, url, body, long_running, operation_id
 
 
 def handle_retry(

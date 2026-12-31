@@ -15,9 +15,9 @@ from fixtures.credentials import DummyTokenCredential
 from fixtures.mock_fabric_server import MOCK_SERVER_PORT, MockFabricServer
 
 import fabric_cicd
-import fabric_cicd._common._fabric_endpoint as fabric_endpoint
 import fabric_cicd._common._validate_env_vars as validate_env_vars
 import fabric_cicd.constants
+import fabric_cicd.fabric_workspace as fabric_workspace
 
 
 @pytest.fixture
@@ -26,7 +26,6 @@ def allow_localhost_http_for_integration(monkeypatch: pytest.MonkeyPatch):
     Test-only override: allow http://localhost for mocked integration servers.
     """
     real_validate = validate_env_vars.validate_env_var_api_url
-    real_validate_request_url = fabric_endpoint._validate_request_url
 
     def _validate_api_url_test(env_var_name: str, default_value: str) -> str:
         value = os.environ.get(env_var_name, default_value)
@@ -38,17 +37,8 @@ def allow_localhost_http_for_integration(monkeypatch: pytest.MonkeyPatch):
 
         return real_validate(env_var_name, default_value)
 
-    def _validate_request_url_test(url: str) -> None:
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
-
-        if parsed.scheme == "http" and host in {"localhost", "127.0.0.1"}:
-            return
-
-        real_validate_request_url(url)
-
     monkeypatch.setattr(validate_env_vars, "validate_env_var_api_url", _validate_api_url_test)
-    monkeypatch.setattr(fabric_endpoint, "_validate_request_url", _validate_request_url_test)
+    monkeypatch.setattr(fabric_workspace, "validate_api_root_constants", lambda: None)
     return
 
 

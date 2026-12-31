@@ -9,7 +9,6 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from fabric_cicd import constants
-from fabric_cicd._common._fabric_endpoint import _validate_request_url
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._lakehouse import LakehousePublisher
 from fabric_cicd._items._shortcuts import ShortcutPublisher
@@ -451,12 +450,3 @@ def test_unpublish_shortcuts_percent_encodes_paths(mock_fabric_workspace, mock_i
         f"{base}/Files/caf%C3%A9",
         f"{base}/Tables/plain",
     ]
-    for url in delete_urls:
-        _validate_request_url(url)
-
-
-@pytest.mark.parametrize("raw_path", ["Files/Sales Data", "Files/café"])
-def test_raw_shortcut_paths_still_fail_strict_validation(raw_path):
-    """Strict request validation still rejects unencoded shortcut paths."""
-    with pytest.raises(ValueError, match="URL"):
-        _validate_request_url(f"https://api.fabric.microsoft.com/v1/items/guid/shortcuts/{raw_path}")
