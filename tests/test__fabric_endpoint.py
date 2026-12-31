@@ -412,22 +412,36 @@ def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
     _, mock_requests = setup_mocks
     monkeypatch.setattr(constants, "EXTRA_HEADERS", {"x-api-key": "secret-value"})
 
-    with pytest.raises(InvokeError, match="Refusing to send request"):
+    with pytest.raises(InvokeError, match="Cannot send request"):
         _mock_endpoint(mock_requests).invoke("GET", url)
 
     mock_requests.assert_not_called()
 
 
 @pytest.mark.parametrize(
-    ("url", "reason"),
+    ("url", "reason", "display_url"),
     [
-        ("https://user:secret@example.com/v1/workspaces", "invalid URL"),
-        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme"),
+        (
+            "https://user:secret@example.com/v1/workspaces",
+            "URL must not contain user information",
+            "<rejected URL>",
+        ),
+        ("http://example.com/v1/workspaces?sig=secret", "HTTPS scheme", "http://example.com/v1/workspaces"),
+        (
+            "https://127.0.0.1:8443\\@api.fabric.microsoft.com/v1/workspaces",
+            "URL must contain only printable ASCII characters without whitespace or backslashes",
+            "<rejected URL>",
+        ),
+        (
+            "https://example.com/v1/workspaces\nforged",
+            "URL must contain only printable ASCII characters without whitespace or backslashes",
+            "<rejected URL>",
+        ),
     ],
-    ids=["userinfo", "query"],
+    ids=["userinfo", "query", "ambiguous_authority", "control_character"],
 )
-def test_invoke_rejection_message_does_not_expose_url_secrets(setup_mocks, url, reason):
-    """Test rejected URL errors do not expose credentials or query secrets."""
+def test_invoke_rejection_message_is_safe_and_diagnostic(setup_mocks, url, reason, display_url):
+    """Test URL rejection messages preserve safe reasons without exposing URL secrets or controls."""
     _, mock_requests = setup_mocks
 
     with pytest.raises(InvokeError) as exc_info:
@@ -435,7 +449,10 @@ def test_invoke_rejection_message_does_not_expose_url_secrets(setup_mocks, url, 
 
     message = str(exc_info.value)
     assert reason in message
+    assert display_url in message
     assert "secret" not in message
+    assert "api.fabric.microsoft.com" not in message
+    assert "\n" not in message
     mock_requests.assert_not_called()
 
 

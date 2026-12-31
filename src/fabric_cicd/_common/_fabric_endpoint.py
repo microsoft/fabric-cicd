@@ -265,18 +265,17 @@ def _validate_request_url(url: str) -> None:
     try:
         parsed = split_strict_url(url)
     except (TypeError, ValueError) as e:
-        safe_url = _sanitize_request_url(url)
-        msg = f"Refusing to send request to invalid URL '{safe_url}': URL could not be parsed or is ambiguous."
+        msg = f"Cannot send request to <rejected URL>: {e}."
         raise ValueError(msg) from e
     safe_url = _sanitize_request_url(url)
     if parsed.scheme not in ("https", "http"):
-        msg = f"Refusing to send request to invalid URL '{safe_url}': URL must use the HTTPS scheme."
+        msg = f"Cannot send request to invalid URL '{safe_url}': URL must use the HTTPS scheme."
         raise ValueError(msg)
     if parsed.fragment or "#" in url:
-        msg = f"Refusing to send request to invalid URL '{safe_url}': URL must not contain a fragment."
+        msg = f"Cannot send request to invalid URL '{safe_url}': URL must not contain a fragment."
         raise ValueError(msg)
     if parsed.scheme != "https" and parsed.hostname not in _LOOPBACK_HOSTS:
-        msg = f"Refusing to send request to '{safe_url}': URL must use the HTTPS scheme."
+        msg = f"Cannot send request to '{safe_url}': URL must use the HTTPS scheme."
         raise ValueError(msg)
 
 
