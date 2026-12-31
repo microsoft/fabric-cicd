@@ -22,7 +22,7 @@ from azure.core.exceptions import (
 import fabric_cicd.constants as constants
 from fabric_cicd._common._exceptions import InvokeError, TokenError
 from fabric_cicd._common._http_tracer import HTTPTracer, HTTPTracerFactory
-from fabric_cicd._common._validate_env_vars import validate_extra_headers
+from fabric_cicd._common._validate_env_vars import VALID_GUID_REGEX, validate_extra_headers
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +30,8 @@ _RESOURCE_URL = "https://api.fabric.microsoft.com/.default"
 _TOKEN_EXPIRY_BUFFER = datetime.timedelta(seconds=10)
 
 _USER_AGENT = f"ms-fabric-cicd/{constants.VERSION}"
+
+_OPERATION_ID_REGEX = re.compile(VALID_GUID_REGEX)
 
 _HOST_APP_ALLOWLIST_REGEX = re.compile(r"\Ams-fabric-cli/\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?\Z")
 
@@ -98,6 +100,7 @@ class FabricEndpoint:
         exit_loop = False
         iteration_count = 0
         long_running = False
+        operation_id: Optional[str] = None
         start_time = time.time()
         invoke_log_message = ""
 
@@ -117,7 +120,9 @@ class FabricEndpoint:
                 # Extra header values may be sensitive, so they are redacted from traces
                 traced_headers = {k: ("<redacted>" if k in extra_headers else v) for k, v in headers.items()}
                 self.http_tracer.capture_request(method, url, traced_headers, body, files)
-                response = self.requests.request(method=method, url=url, headers=headers, json=body, files=files)
+                response = self.requests.request(
+                    method=method, url=url, headers=headers, json=body, files=files, allow_redirects=False
+                )
                 self.http_tracer.capture_response(response)
 
                 iteration_count += 1
@@ -133,7 +138,7 @@ class FabricEndpoint:
                     # Accept 202, do not poll
                     exit_loop = True
                 else:
-                    exit_loop, method, url, body, long_running = _handle_response(
+                    exit_loop, method, url, body, long_running, operation_id = _handle_response(
                         response,
                         method,
                         url,
@@ -142,6 +147,7 @@ class FabricEndpoint:
                         iteration_count,
                         max_duration,
                         start_time,
+                        operation_id,
                         **kwargs,
                     )
 
@@ -227,6 +233,30 @@ def iter_response_pages(endpoint: FabricEndpoint, url: str) -> Iterator[dict]:
         page_url = f"{url}{separator}continuationToken={quote(unquote(continuation_token), safe='')}"
 
 
+def _validate_operation_id(operation_id: Optional[str]) -> str:
+    """Validate and return a long-running operation ID without echoing invalid header values."""
+    if not isinstance(operation_id, str) or not _OPERATION_ID_REGEX.fullmatch(operation_id):
+        msg = "Long-running operation returned a missing or invalid 'x-ms-operation-id' header."
+        raise ValueError(msg)
+    return operation_id
+
+
+def _operation_url(operation_id: str, result: bool) -> str:
+    """
+    Build the polling URL from the configured API root and a validated operation ID.
+    https://learn.microsoft.com/en-us/rest/api/fabric/articles/long-running-operation
+
+    Args:
+        operation_id: The validated operation ID.
+        result: Whether to build the Get Operation Result URL instead of the Get Operation State URL.
+
+    Returns:
+        str: The absolute URL to poll.
+    """
+    operation_url = f"{constants.DEFAULT_API_ROOT_URL.rstrip('/')}/v1/operations/{operation_id}"
+    return f"{operation_url}/result" if result else operation_url
+
+
 def _handle_response(
     response: requests.Response,
     method: str,
@@ -236,6 +266,7 @@ def _handle_response(
     iteration_count: int,
     max_duration: Optional[int] = None,
     start_time: Optional[float] = None,
+    operation_id: Optional[str] = None,
 ) -> tuple:
     """
     Handles the response from an HTTP request, including retries, throttling, and token expiration.
@@ -251,6 +282,7 @@ def _handle_response(
         iteration_count: The current iteration count of the loop.
         max_duration: Maximum execution duration in seconds. Defaults to None.
         start_time: The start time of the request in seconds since epoch. Defaults to None.
+        operation_id: The previously validated operation ID, if polling is in progress.
     """
     exit_loop = False
     retry_after = response.headers.get("Retry-After", 60)
@@ -259,6 +291,11 @@ def _handle_response(
     # https://learn.microsoft.com/en-us/rest/api/fabric/core/long-running-operations/get-operation-result
     if (response.status_code == 200 and long_running) or response.status_code == 202:
         url = response.headers.get("Location")
+        response_operation_id = response.headers.get("x-ms-operation-id")
+        if response_operation_id is not None:
+            operation_id = _validate_operation_id(response_operation_id)
+        elif long_running or (response.status_code == 202 and url is not None):
+            operation_id = _validate_operation_id(operation_id)
         method = "GET"
         body = "{}"
         response_json = response.json() if response.text else {}
@@ -315,6 +352,10 @@ def _handle_response(
                 # set, e.g. at runtime, we use normal polling delay of default 1 second.
                 time.sleep(float(os.environ.get(constants.EnvVar.RETRY_DELAY_OVERRIDE_SECONDS.value, 1)))
                 long_running = True
+
+        # Location only signals that a result is available; while the operation is running, the state is polled by operation ID regardless of Location
+        if not exit_loop and (url is not None or long_running):
+            url = _operation_url(operation_id, result=not long_running)
 
     # Handle successful responses
     elif response.status_code in {200, 201} or (
@@ -389,6 +430,11 @@ def _handle_response(
         msg = f"Item type not supported. Description: {response.reason}"
         raise Exception(msg)
 
+    # Redirects are not followed so that credentials are only sent to validated URLs
+    elif 300 <= response.status_code < 400:
+        msg = f"Unexpected redirect (HTTP {response.status_code}) calling {method} on '{url}'. Redirects are not followed."
+        raise Exception(msg)
+
     # Handle unexpected errors
     else:
         err_msg = (
@@ -399,7 +445,7 @@ def _handle_response(
         msg = f"Unhandled error occurred calling {method} on '{url}'.{err_msg}"
         raise Exception(msg)
 
-    return exit_loop, method, url, body, long_running
+    return exit_loop, method, url, body, long_running, operation_id
 
 
 def handle_retry(

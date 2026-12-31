@@ -5,6 +5,7 @@
 
 import json
 import logging
+from urllib.parse import quote
 
 import dpath
 
@@ -77,10 +78,11 @@ class ShortcutPublisher(Publisher):
             shortcut_paths: The list of shortcut paths to unpublish.
         """
         for deployed_shortcut_path in shortcut_paths:
+            # Percent-encode the shortcut path so characters such as spaces, '?' or '#' stay part of the path
             # https://learn.microsoft.com/en-us/rest/api/fabric/core/onelake-shortcuts/delete-shortcut
             self.fabric_workspace_obj.endpoint.invoke(
                 method="DELETE",
-                url=f"{self.fabric_workspace_obj.base_api_url}/items/{self.item_obj.guid}/shortcuts/{deployed_shortcut_path}",
+                url=f"{self.fabric_workspace_obj.base_api_url}/items/{self.item_obj.guid}/shortcuts/{quote(deployed_shortcut_path, safe='/')}",
             )
 
     def publish_one(self, _shortcut_name: str, shortcut: dict) -> None:

@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
+from azure.identity import AzureCliCredential
 
 from fabric_cicd import DeploymentResult, DeploymentStatus, constants, deploy_with_config
 from fabric_cicd._common._config_utils import (
@@ -609,6 +610,49 @@ class TestConfigOverrides:
 
 class TestConfigOverridesIntegration:
     """Integration tests for config_overrides_scope with deploy_with_config."""
+
+    @pytest.mark.parametrize("mapped", [False, True], ids=["flat", "environment-mapped"])
+    @pytest.mark.parametrize("use_override", [False, True], ids=["yaml", "config-override"])
+    @patch("fabric_cicd.fabric_workspace.FabricEndpoint")
+    @patch("fabric_cicd.publish.publish_all_items")
+    def test_deploy_uses_canonical_api_roots(self, mock_publish, mock_endpoint, tmp_path, mapped, use_override):
+        """Test that both API roots are normalized during deployment and restored afterward."""
+        workspace_id = "77777777-7777-7777-7777-777777777777"
+        config = {
+            "core": {"workspace_id": workspace_id, "repository_directory": "."},
+            "unpublish": {"skip": True},
+        }
+        raw_roots = {
+            "DEFAULT_API_ROOT_URL": "https://API.FABRIC.MICROSOFT.COM:443/",
+            "FABRIC_API_ROOT_URL": "https://API.POWERBI.COM/",
+        }
+        configured_roots = {key: {"dev": url, "prod": None} if mapped else url for key, url in raw_roots.items()}
+        if not use_override:
+            config["constants"] = configured_roots
+        config_file = tmp_path / "config.yml"
+        config_file.write_text(yaml.safe_dump(config), encoding="utf-8")
+
+        def check_urls(workspace, **_kwargs):
+            assert workspace.base_api_url == f"https://api.fabric.microsoft.com/v1/workspaces/{workspace_id}"
+            assert constants.FABRIC_API_ROOT_URL == "https://api.powerbi.com"
+
+        original_default = constants.DEFAULT_API_ROOT_URL
+        original_fabric = constants.FABRIC_API_ROOT_URL
+        mock_publish.side_effect = check_urls
+        deploy_with_config(
+            config_file_path=str(config_file),
+            token_credential=MagicMock(spec=AzureCliCredential),
+            environment="dev",
+            config_override={"constants": configured_roots} if use_override else None,
+        )
+
+        mock_endpoint.assert_called_once()
+        mock_publish.assert_called_once()
+        assert configured_roots == {
+            key: {"dev": url, "prod": None} if mapped else url for key, url in raw_roots.items()
+        }
+        assert original_default == constants.DEFAULT_API_ROOT_URL
+        assert original_fabric == constants.FABRIC_API_ROOT_URL
 
     @patch("fabric_cicd.publish.FabricWorkspace")
     @patch("fabric_cicd.publish.publish_all_items")

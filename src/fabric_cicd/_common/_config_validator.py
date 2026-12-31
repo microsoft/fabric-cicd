@@ -52,7 +52,7 @@ class ConfigValidator:
             config_override: Optional dictionary to override specific configuration values
 
         Returns:
-            Parsed configuration dictionary (includes overrides, if any)
+            Parsed configuration dictionary with overrides applied and API root URLs normalized
 
         Raises:
             ConfigValidationError: If validation fails
@@ -339,7 +339,9 @@ class ConfigValidator:
 
         # constants section
         if "constants" in self.config:
-            self._validate_constants_section(self.config["constants"])
+            normalized_constants = self._validate_constants_section(self.config["constants"])
+            if normalized_constants is not None:
+                self.config["constants"] = normalized_constants
 
     def _validate_environment_exists(self) -> None:
         """Check every environment mapping for the target environment.
@@ -1076,16 +1078,18 @@ class ConfigValidator:
             elif not feature.strip():
                 self.errors.append(constants.CONFIG_VALIDATION_MSGS["operation"]["list_entry_empty"].format(context, i))
 
-    def _validate_constants_section(self, constants_section: any) -> None:
-        """Validate constants section."""
+    def _validate_constants_section(self, constants_section: object) -> Optional[dict]:
+        """Validate the constants section and return a copy with canonical API root URLs."""
         if not isinstance(constants_section, dict):
             self.errors.append(
                 constants.CONFIG_VALIDATION_MSGS["operation"]["not_dict"].format(
                     "constants", type(constants_section).__name__
                 )
             )
-            return
+            return None
 
+        # Copy the section and environment mappings so validation does not mutate config_override
+        normalized_constants = constants_section.copy()
         # Validate each constant key individually — values can be flat or per-key env mappings
         for key, value in constants_section.items():
             if not isinstance(key, str) or not key.strip():
@@ -1102,6 +1106,7 @@ class ConfigValidator:
 
             if isinstance(value, dict):
                 # Per-key environment mapping: { KEY: { dev: val, prod: val } }
+                normalized_mapping = value.copy()
                 for env, env_value in value.items():
                     if not isinstance(env, str) or not env.strip():
                         self.errors.append(
@@ -1113,28 +1118,30 @@ class ConfigValidator:
                     if env_value is None:
                         # null means the constant is not overridden for this environment
                         continue
-                    self._validate_single_constant(key, env_value, f"constants.{key}.{env}")
+                    normalized_mapping[env] = self._validate_single_constant(key, env_value, f"constants.{key}.{env}")
+                normalized_constants[key] = normalized_mapping
             else:
                 # Flat value: { KEY: val }
-                self._validate_single_constant(key, value, f"constants.{key}")
+                normalized_constants[key] = self._validate_single_constant(key, value, f"constants.{key}")
+        return normalized_constants
 
-    def _validate_single_constant(self, key: str, value: any, context: str) -> None:
-        """Validate a single constant value."""
+    def _validate_single_constant(self, key: str, value: object, context: str) -> object:
+        """Validate a constant value and return the canonical URL for valid API roots."""
         if key == "EXTRA_HEADERS":
             try:
                 validate_extra_headers(value, context)
             except InputError as e:
                 self.errors.append(str(e))
-            return
-
-        if key in _URL_CONSTANTS:
+        elif key in _URL_CONSTANTS:
             if not isinstance(value, str):
                 self.errors.append(f"'{context}' must be a string URL, got {type(value).__name__}")
-                return
+                return value
             try:
-                validate_api_url(value, context)
+                return validate_api_url(value, context)
             except InputError as e:
                 self.errors.append(str(e))
+
+        return value
 
 
 def _redact_header_values(value: object) -> object:

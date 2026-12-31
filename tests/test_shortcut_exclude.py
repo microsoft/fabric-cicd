@@ -431,3 +431,22 @@ def test_publish_all_marks_excluded_items_skip_publish():
 
     # Shortcuts must only be published for lh_bronze (has guid); never for lh_silver
     assert shortcut_published_guids == ["bronze-guid"]
+
+
+def test_unpublish_shortcuts_percent_encodes_paths(mock_fabric_workspace, mock_item):
+    """Orphan shortcut paths with spaces or non-ASCII characters are percent-encoded before DELETE."""
+    publisher = ShortcutPublisher(mock_fabric_workspace, mock_item)
+
+    publisher._unpublish_shortcuts(["Files/Sales Data", "Files/café", "Tables/plain"])
+
+    base = "https://api.fabric.microsoft.com/v1/items/test-lakehouse-guid/shortcuts"
+    delete_urls = [
+        call.kwargs["url"]
+        for call in mock_fabric_workspace.endpoint.invoke.call_args_list
+        if call.kwargs.get("method") == "DELETE"
+    ]
+    assert delete_urls == [
+        f"{base}/Files/Sales%20Data",
+        f"{base}/Files/caf%C3%A9",
+        f"{base}/Tables/plain",
+    ]

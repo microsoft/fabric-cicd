@@ -6,7 +6,6 @@
 import logging
 import os
 import re
-from urllib.parse import urlsplit
 
 from fabric_cicd._common._exceptions import InputError
 
@@ -21,9 +20,10 @@ def is_env_flag_enabled(env_var: str) -> bool:
 
 
 # Define a regular expression for valid hostnames
-# Matches: any subdomain of [<word>]api.fabric.microsoft.com or [<word>]api.powerbi.com
-_VALID_HOSTNAME_REGEX = re.compile(r"^([\w-]+\.)*[\w-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE)
-
+# Matches: any subdomain of [<label>]api.fabric.microsoft.com or [<label>]api.powerbi.com (ASCII labels only)
+_VALID_HOSTNAME_REGEX = re.compile(
+    r"\A([A-Za-z0-9_-]+\.)*[A-Za-z0-9_-]*api\.(fabric\.microsoft\.com|powerbi\.com)\Z", re.IGNORECASE
+)
 
 # Regular expression for valid GUIDs with dashes
 VALID_GUID_REGEX = r"^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$"
@@ -54,39 +54,39 @@ _HEADER_NAME_REGEX = re.compile(r"\A[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
 
 def validate_api_url(url: str, label: str) -> str:
     """
-    Validates an API URL string.
-    Validates the value is non-empty, the scheme is https, the hostname matches
-    allowed patterns, and no path components are present.
+    Validates an API root URL string.
+    Validates an HTTPS URL whose hostname matches the allowed Fabric or Power BI API patterns.
 
     Args:
         url: The URL string to validate.
         label: A human-readable label for error messages (e.g., env var name or config key).
 
     Returns:
-        str: The validated URL with trailing slashes removed.
+        str: The validated URL in canonical form (``https://<hostname>``).
     """
-    if not url.strip():
+    if not isinstance(url, str) or not url.strip():
         msg = f"'{label}' must resolve to a non-empty string."
         raise InputError(msg, logger)
 
-    # Parse the URL using urlsplit
-    parsed = urlsplit(url)
-
-    if parsed.scheme != "https":
-        msg = f"Invalid or missing scheme in '{label}': '{url}'. URL must use HTTPS scheme."
+    normalized_url = url.strip()
+    if not normalized_url.lower().startswith("https://"):
+        msg = f"Invalid or missing scheme in '{label}'. URL must use HTTPS scheme."
         raise InputError(msg, logger)
 
-    hostname = parsed.hostname or ""
+    hostname = normalized_url[len("https://") :]
+    if hostname.endswith("/"):
+        hostname = hostname[:-1]
+    if hostname.endswith(":443"):
+        hostname = hostname[:-4]
 
-    if not _VALID_HOSTNAME_REGEX.match(hostname):
-        msg = f"'{label}' has invalid hostname: {hostname}"
+    if not hostname.isascii() or not _VALID_HOSTNAME_REGEX.fullmatch(hostname):
+        msg = (
+            f"'{label}' has an invalid hostname. Expected https://<host> where <host> is a Fabric or Power BI API "
+            "hostname, with no path, other port, query, fragment, or credentials."
+        )
         raise InputError(msg, logger)
 
-    if parsed.path and parsed.path not in ("", "/"):
-        msg = f"'{label}' should be a root URL without path components. Got path: '{parsed.path}'"
-        raise InputError(msg, logger)
-
-    return url.rstrip("/")
+    return f"https://{hostname.lower()}"
 
 
 def validate_env_var_api_url(env_var_name: str, default_value: str) -> str:

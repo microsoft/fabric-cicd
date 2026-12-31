@@ -653,7 +653,23 @@ class TestConfigValidator:
         self.validator._validate_constants_section(constants_dict)
 
         assert len(self.validator.errors) == 1
-        assert "without path components" in self.validator.errors[0]
+        assert "with no path" in self.validator.errors[0]
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://127.0.0.1:8443\\@api.fabric.microsoft.com",
+            "https://user@api.fabric.microsoft.com",
+            "https://api.fabric.microsoft.com:8443",
+            "https://api.fabric.microsoft.com?x=1",
+        ],
+    )
+    def test_validate_constants_dict_url_constant_ambiguous(self, url):
+        """Test _validate_constants_section rejects ambiguous or non-root URL constants."""
+        self.validator._validate_constants_section({"FABRIC_API_ROOT_URL": url})
+
+        assert len(self.validator.errors) == 1
+        assert "FABRIC_API_ROOT_URL" in self.validator.errors[0]
 
     def test_validate_constants_dict_url_constant_valid_powerbi(self):
         """Test _validate_constants_section accepts valid PowerBI URL constant."""
@@ -1759,7 +1775,10 @@ class TestConfigSectionValidation:
         with patch.object(constants, "DEFAULT_API_ROOT_URL", "original_value"):
             self.validator._validate_config_sections()
 
-        assert self.validator.errors == ["'constants.DEFAULT_API_ROOT_URL' has invalid hostname: api.example.com"]
+        assert self.validator.errors == [
+            "'constants.DEFAULT_API_ROOT_URL' has an invalid hostname. Expected https://<host> where <host> is a "
+            "Fabric or Power BI API hostname, with no path, other port, query, fragment, or credentials."
+        ]
 
     def test_validate_config_sections_missing_workspace_identifier(self):
         """Test _validate_config_sections with missing workspace identifier."""
