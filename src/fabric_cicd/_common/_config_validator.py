@@ -12,6 +12,7 @@ import yaml
 
 from fabric_cicd import constants
 from fabric_cicd._common._exceptions import InputError
+from fabric_cicd._common._path_utils import find_git_root
 from fabric_cicd._common._validate_env_vars import _URL_CONSTANTS, validate_api_url, validate_extra_headers
 
 logger = logging.getLogger(__name__)
@@ -658,32 +659,34 @@ class ConfigValidator:
                 env_desc = f" for environment '{env_key}'" if env_key != "_default" else ""
                 path = Path(path_str)
 
+                # Relative and absolute paths must both stay within the git repository containing the
+                # config file, or within the config file directory when it is not in a git repository
+                config_dir = self.config_path.parent.resolve()
+                config_repo_root = _find_git_root(config_dir)
+                allowed_root = config_repo_root or config_dir
+                boundary_msg_key = "outside_git_repo" if config_repo_root else "outside_config_dir"
+
                 if path.is_absolute():
-                    resolved_path = path
+                    resolved_path = path.resolve()
                     logger.info(
                         constants.CONFIG_VALIDATION_MSGS["path"]["absolute"].format(field_name, env_desc, resolved_path)
                     )
-
-                    # Validate absolute paths are in the same git repository as config file
-                    config_repo_root = _find_git_root(self.config_path.parent)
-                    path_repo_root = _find_git_root(resolved_path.parent if path_type == "file" else resolved_path)
-
-                    if config_repo_root and path_repo_root and config_repo_root != path_repo_root:
-                        self.errors.append(
-                            constants.CONFIG_VALIDATION_MSGS["path"]["git_repo"].format(
-                                field_name, env_desc, config_repo_root, field_name, path_repo_root
-                            )
-                        )
-                        continue
                 else:
                     # Resolve relative to config path location
-                    config_dir = self.config_path.parent
                     resolved_path = (config_dir / path_str).resolve()
                     logger.info(
                         constants.CONFIG_VALIDATION_MSGS["path"]["resolved"].format(
                             field_name, path_str, env_desc, resolved_path
                         )
                     )
+
+                if not resolved_path.is_relative_to(allowed_root):
+                    self.errors.append(
+                        constants.CONFIG_VALIDATION_MSGS["path"][boundary_msg_key].format(
+                            field_name, env_desc, allowed_root, field_name, resolved_path
+                        )
+                    )
+                    continue
 
                 # Validate the resolved path exists
                 if not resolved_path.exists():
@@ -1194,12 +1197,7 @@ def _set_values(mapping: dict) -> list[tuple[Any, Any]]:
 
 def _find_git_root(path: Path) -> Optional[Path]:
     """Find the git repository root for a given path."""
-    current = path.resolve()
-    while current != current.parent:
-        if (current / ".git").exists():
-            return current
-        current = current.parent
-    return None
+    return find_git_root(path)
 
 
 def _validate_guid_format(guid: str) -> bool:

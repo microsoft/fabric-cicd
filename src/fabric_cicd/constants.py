@@ -416,6 +416,8 @@ PARAMETER_MSGS = {
     "param_file_not_found": "Parameter file path not found at: '{}'. The path was resolved from: '{}' relative to repository directory: '{}'",
     "param_path_not_file": "The specified parameter path '{}' exists but is not a file.",
     "both_param_path_and_name": "Both parameter_file_name: '{}' and parameter_file_path: '{}' were provided. Using parameter_file_path",
+    "param_path_outside_root": "Parameter file path '{}' resolves to a location outside of the allowed directory '{}'",
+    "template_path_outside_root": "Template parameter file '{}' resolves to a location outside of the allowed directory '{}'",
     # Parameter validation messages
     "param_not_found": "The {} parameter was not found",
     "param_found": "Found the {} parameter",
@@ -562,7 +564,8 @@ CONFIG_VALIDATION_MSGS = {
     "path": {
         "skip": "Skipping {} path resolution due to config file validation failure",
         "absolute": "Using absolute {} path{}: '{}'",
-        "git_repo": "{}{} must be in the same git repository as the configuration file. Config repository: {}, {} repository: {}",
+        "outside_git_repo": "{}{} must be in the same git repository as the configuration file. Config repository: '{}', resolved {} path: '{}'",
+        "outside_config_dir": "{}{} must be within the configuration file directory when the configuration file is not in a git repository. Config directory: '{}', resolved {} path: '{}'",
         "resolved": "{} '{}' resolved relative to config path{}: '{}'",
         "not_found": "{} not found at resolved path{}: '{}'",
         "not_directory": "{} path exists but is not a directory{}: '{}'",

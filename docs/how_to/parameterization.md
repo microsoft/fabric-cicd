@@ -469,7 +469,9 @@ Validation of the `parameter.yml` file is a built-in feature of fabric-cicd, man
 
 ## Parameter File Templates
 
-This option supports splitting a large parameter file into smaller parameter file "templates". Create template YAML files in any location (in the following example, the files are located in a `templates` directory within the repository directory). In the main `parameter.yml` file, add the `extend` key with a list of template parameter file paths **relative to the main parameter file location.**
+This option supports splitting a large parameter file into smaller parameter file "templates". Create template YAML files in any location within the allowed directory (in the following example, the files are located in a `templates` directory within the repository directory). In the main `parameter.yml` file, add the `extend` key with a list of template parameter file paths **relative to the main parameter file location.**
+
+> **Note:** The parameter file and all template files must resolve (including through symlinks) to a location within the git repository that contains the _repository directory_, or within the _repository directory_ itself if it is not in a git repository. If any of these files resolves outside of that boundary, parameter file validation fails and the deployment will NOT proceed.
 
 <span class="md-h4-nonanchor">Repository directory</span>
 

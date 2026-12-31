@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import ClassVar
 
 from fabric_cicd._common._check_utils import check_file_type
-from fabric_cicd._common._exceptions import FileTypeError, ParsingError
+from fabric_cicd._common._exceptions import FileTypeError, InputError, ParsingError
+from fabric_cicd._common._path_utils import is_within_root
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +69,10 @@ class File:
 
     def __post_init__(self) -> None:
         """After initializing the object, read the file contents and set the type."""
+        if not is_within_root(self.file_path, self.item_path):
+            msg = f"File '{self.file_path}' resolves to a location outside of the item directory '{self.item_path}'"
+            raise InputError(msg, logger)
+
         file_type = check_file_type(self.file_path)
 
         if file_type != "text":

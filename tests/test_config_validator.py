@@ -728,8 +728,9 @@ class TestConfigValidator:
         assert Path(self.validator.config["core"]["repository_directory"]) == repo_dir
 
     def test_resolve_repository_path_relative_path(self, tmp_path):
-        """Test _resolve_repository_path with relative path."""
+        """Test _resolve_repository_path with a relative path to a sibling directory in the same git repository."""
         # Create actual directory structure
+        (tmp_path / ".git").mkdir()
         config_dir = tmp_path / "configs"
         config_dir.mkdir()
         repo_dir = tmp_path / "workspace"
@@ -907,6 +908,68 @@ class TestConfigValidator:
 
         assert len(self.validator.errors) == 1
         assert "same git repository" in self.validator.errors[0]
+
+    def test_resolve_path_field_relative_path_outside_git_repo(self, tmp_path):
+        """Test _resolve_path_field rejects a relative path that traverses outside the config git repository."""
+        repo_root = tmp_path / "repo"
+        (repo_root / ".git").mkdir(parents=True)
+        (tmp_path / "outside").mkdir()
+
+        self.validator.config = {"test_section": {"test_field": "../outside"}}
+        self.validator.config_path = repo_root / "config.yml"
+
+        self.validator._resolve_path_field("../outside", "test_field", "test_section", "directory")
+
+        assert len(self.validator.errors) == 1
+        assert "same git repository" in self.validator.errors[0]
+        assert self.validator.config["test_section"]["test_field"] == "../outside"
+
+    def test_resolve_path_field_absolute_path_outside_git_repo(self, tmp_path):
+        """Test _resolve_path_field rejects an absolute path that is not in any git repository."""
+        repo_root = tmp_path / "repo"
+        (repo_root / ".git").mkdir(parents=True)
+        outside_file = tmp_path / "outside.yml"
+        outside_file.write_text("find_replace: []")
+
+        self.validator.config = {"test_section": {"test_field": str(outside_file)}}
+        self.validator.config_path = repo_root / "config.yml"
+
+        self.validator._resolve_path_field(str(outside_file), "test_field", "test_section", "file")
+
+        assert len(self.validator.errors) == 1
+        assert "same git repository" in self.validator.errors[0]
+
+    def test_resolve_path_field_absolute_path_outside_config_dir_without_git(self, tmp_path):
+        """Test _resolve_path_field rejects paths outside the config directory when there is no git repository."""
+        config_dir = tmp_path / "configs"
+        config_dir.mkdir()
+        outside_dir = tmp_path / "workspace"
+        outside_dir.mkdir()
+
+        self.validator.config = {"test_section": {"test_field": str(outside_dir)}}
+        self.validator.config_path = config_dir / "config.yml"
+
+        with patch("fabric_cicd._common._config_validator._find_git_root", return_value=None):
+            self.validator._resolve_path_field(str(outside_dir), "test_field", "test_section", "directory")
+
+        assert len(self.validator.errors) == 1
+        assert "within the configuration file directory" in self.validator.errors[0]
+
+    def test_resolve_path_field_absolute_path_in_same_git_repo(self, tmp_path):
+        """Test _resolve_path_field accepts an absolute path to a sibling directory in the same git repository."""
+        (tmp_path / ".git").mkdir()
+        config_dir = tmp_path / "configs"
+        config_dir.mkdir()
+        workspace_dir = tmp_path / "workspace"
+        workspace_dir.mkdir()
+
+        self.validator.config = {"test_section": {"test_field": str(workspace_dir)}}
+        self.validator.config_path = config_dir / "config.yml"
+
+        self.validator._resolve_path_field(str(workspace_dir), "test_field", "test_section", "directory")
+
+        assert self.validator.errors == []
+        assert Path(self.validator.config["test_section"]["test_field"]) == workspace_dir.resolve()
 
     def test_resolve_path_field_file_type_but_is_directory(self, tmp_path):
         """Test _resolve_path_field when expecting file but path is a directory."""

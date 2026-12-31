@@ -11,7 +11,8 @@ from pathlib import Path
 from typing import Callable
 
 from fabric_cicd import FabricWorkspace, constants
-from fabric_cicd._common._exceptions import ParsingError
+from fabric_cicd._common._exceptions import InputError, ParsingError
+from fabric_cicd._common._path_utils import is_within_root
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +37,12 @@ def set_publish_order(
     file_name = constants.ITEM_TYPE_TO_FILE[item_type]
 
     for item_name, item_details in items.items():
-        with Path(item_details.path, file_name).open(encoding="utf-8") as f:
+        dependency_file_path = Path(item_details.path, file_name)
+        if not is_within_root(dependency_file_path, item_details.path):
+            msg = f"{dependency_file_path} resolves to a location outside of its item directory"
+            raise InputError(msg, logger)
+
+        with dependency_file_path.open(encoding="utf-8") as f:
             raw_file = f.read()
 
         # If the file is a JSON, load as dict; otherwise, keep as the raw file

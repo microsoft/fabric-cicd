@@ -104,6 +104,7 @@ core:
 - **Repository Directory Path:**
     - Supports relative or absolute path.
     - Relative path must be relative to the `config.yml` file location.
+    - The resolved path must be within the same git repository as the `config.yml` file. If the `config.yml` file is not in a git repository, the resolved path must be within the `config.yml` file directory.
 
 <span class="md-h4-nonanchor">Optional Fields:</span>
 
@@ -114,6 +115,7 @@ core:
 - **Parameter Path:**
     - Supports relative or absolute path.
     - Relative path must be relative to the `config.yml` file location.
+    - The resolved path must be within the same git repository as the `config.yml` file. If the `config.yml` file is not in a git repository, the resolved path must be within the `config.yml` file directory.
 
 ### Publish Settings
 
