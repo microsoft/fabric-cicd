@@ -427,6 +427,7 @@ def test_invoke_rejects_invalid_request_url(setup_mocks, monkeypatch, url):
     ids=["userinfo", "query"],
 )
 def test_invoke_rejection_message_does_not_expose_url_secrets(setup_mocks, url, reason):
+    """Test rejected URL errors do not expose credentials or query secrets."""
     _, mock_requests = setup_mocks
 
     with pytest.raises(InvokeError) as exc_info:
