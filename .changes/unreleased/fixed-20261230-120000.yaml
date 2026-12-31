@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix cluster URI resolution for Real-Time Dashboard items whose data source name differs from the KQL Database name
+time: 2026-12-30T12:00:00+00:00
+custom:
+    Author: otavioturatti
+    AuthorLink: https://github.com/otavioturatti
+    Issue: "1271"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1271
