@@ -49,7 +49,7 @@ Before you begin, ensure you have the following installed:
 1. **Run activate.ps1**:
     - Open the Project in VS Code
     - Open PowerShell terminal
-    - Run `activate.ps1` which will install `uv`, and `ruff` if not already found. And set up the default environment leveraging `uv sync`
+    - Run `activate.ps1` to install `uv` and `ruff` if needed and set up the repository's `.venv` with `uv sync`. You can also invoke the script by its full path from another directory; it uses the repository that contains the script.
         ```powershell
         .\activate.ps1
         ```
