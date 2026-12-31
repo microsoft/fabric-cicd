@@ -121,6 +121,22 @@ class TestFindPlatformItem:
         result = git_utils._find_platform_item(file_path, tmp_path)
         assert result == ("MyItem", "Notebook")
 
+    def test_skips_platform_symlink_to_sibling_item(self, tmp_path):
+        """A .platform symlinked to a sibling item is not used to attribute the change."""
+        item_a = tmp_path / "A.Notebook"
+        item_a.mkdir()
+        (item_a / ".platform").write_text('{"metadata": {"type": "Notebook", "displayName": "A"}}', encoding="utf-8")
+        item_b = tmp_path / "B.Notebook"
+        item_b.mkdir()
+        try:
+            (item_b / ".platform").symlink_to(item_a / ".platform")
+        except (OSError, NotImplementedError) as e:
+            pytest.skip(f"Symlink creation not supported in this environment: {e}")
+        file_path = item_b / "notebook.py"
+        file_path.touch()
+        result = git_utils._find_platform_item(file_path, tmp_path)
+        assert result is None
+
     def test_returns_none_when_no_platform_file(self, tmp_path):
         item_dir = tmp_path / "NoItem"
         item_dir.mkdir()

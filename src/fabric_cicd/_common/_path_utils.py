@@ -11,7 +11,8 @@ def resolve_within_root(path: Union[str, Path], root: Union[str, Path]) -> Optio
     """
     Resolve a path (following any symlinks) and confirm it is contained within root.
 
-    Relative paths are resolved against root. Absolute paths are resolved as-is.
+    The path is resolved the same way the filesystem would open it: relative paths are
+    resolved against the current working directory and are never rebased onto root.
 
     Args:
         path: The path to resolve.
@@ -21,7 +22,7 @@ def resolve_within_root(path: Union[str, Path], root: Union[str, Path]) -> Optio
         The resolved absolute path if it is within the resolved root, otherwise None.
     """
     resolved_root = Path(root).resolve()
-    resolved_path = (resolved_root / Path(path)).resolve()
+    resolved_path = Path(path).resolve()
     if resolved_path.is_relative_to(resolved_root):
         return resolved_path
     return None

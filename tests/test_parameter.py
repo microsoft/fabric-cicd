@@ -3732,6 +3732,46 @@ find_replace:
     assert "outside of the allowed directory" in param.LOAD_ERROR_MSG
 
 
+def test_template_path_with_null_byte_fails_load_without_echoing_value(tmp_path, caplog):
+    """Template paths that cannot be resolved (e.g. containing NUL) fail the load with a generic message."""
+    repo_dir = tmp_path / "repo"
+    repo_dir.mkdir()
+    (repo_dir / "parameter.yml").write_text("""
+extend:
+  - "secretname\\0.yml"
+find_replace:
+  - find_value: "base-id"
+    replace_value:
+      DEV: "dev-base"
+""")
+
+    param = Parameter(repository_directory=repo_dir, item_type_in_scope=["Notebook"], environment="DEV")
+
+    assert param.environment_parameter == {}
+    assert "Invalid template parameter file path" in param.LOAD_ERROR_MSG
+    assert "secretname" not in param.LOAD_ERROR_MSG
+    assert "secretname" not in caplog.text
+
+
+def test_validate_item_name_skips_platform_symlink_to_sibling_item(tmp_path):
+    """A .platform symlinked to another item's metadata is not used to validate item names."""
+    repo_dir = tmp_path / "repo"
+    item_a = repo_dir / "A.Notebook"
+    item_a.mkdir(parents=True)
+    (item_a / "meta.json").write_text('{"metadata": {"type": "Notebook", "displayName": "LinkedOnlyName"}}')
+    item_b = repo_dir / "B.Notebook"
+    item_b.mkdir()
+    try:
+        (item_b / ".platform").symlink_to(item_a / "meta.json")
+    except (OSError, NotImplementedError) as e:
+        pytest.skip(f"Symlink creation not supported in this environment: {e}")
+
+    param = Parameter(repository_directory=repo_dir, item_type_in_scope=["Notebook"], environment="DEV")
+
+    is_valid, _ = param._validate_item_name("LinkedOnlyName")
+    assert is_valid is False
+
+
 def test_parameter_file_path_outside_root_is_rejected(tmp_path):
     """A parameter file path outside of the allowed root is not read and fails validation."""
     repo_dir = tmp_path / "repo"

@@ -28,16 +28,20 @@ def _find_platform_item(file_path: Path, repo_root: Path) -> Optional[tuple[str,
     current = file_path.parent
     while True:
         platform_file = current / ".platform"
-        if platform_file.exists() and is_within_root(platform_file, repo_root):
-            try:
-                data = json.loads(platform_file.read_text(encoding="utf-8"))
-                metadata = data.get("metadata", {})
-                item_type = metadata.get("type")
-                item_name = metadata.get("displayName") or current.name
-                if item_type:
-                    return item_name, item_type
-            except Exception as exc:
-                logger.debug(f"Could not parse .platform file at '{platform_file}': {exc}")
+        if platform_file.exists():
+            # The .platform file must resolve inside its own item directory
+            if not is_within_root(platform_file, current):
+                logger.debug(f"Skipping .platform in '{current}' as it resolves outside of its item directory")
+            else:
+                try:
+                    data = json.loads(platform_file.read_text(encoding="utf-8"))
+                    metadata = data.get("metadata", {})
+                    item_type = metadata.get("type")
+                    item_name = metadata.get("displayName") or current.name
+                    if item_type:
+                        return item_name, item_type
+                except Exception as exc:
+                    logger.debug(f"Could not parse .platform file at '{platform_file}': {exc}")
         # Stop if we have reached the repository root or the filesystem root
         if current == repo_root or current == current.parent:
             break

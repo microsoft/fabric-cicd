@@ -8,6 +8,7 @@ import pytest
 
 from fabric_cicd._common._exceptions import InputError
 from fabric_cicd._common._file import File
+from fabric_cicd._common._path_utils import is_within_root
 
 SAMPLE_IMAGE_DATA = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 SAMPLE_TEXT_DATA = "sample text"
@@ -129,3 +130,25 @@ def test_file_allows_symlink_inside_item(tmp_path):
     file_obj = File(item_path=item_path, file_path=link)
     assert file_obj.contents == SAMPLE_TEXT_DATA
     assert file_obj.relative_path == "linked.txt"
+
+
+def test_relative_item_path_is_resolved_against_cwd_not_rebased(tmp_path, monkeypatch):
+    """Relative paths resolve against the current working directory, so a symlink escaping the item is rejected."""
+    monkeypatch.chdir(tmp_path)
+    item_path = Path("workspace/ABC.Notebook")
+    item_path.mkdir(parents=True)
+    (item_path / "real.txt").write_text(SAMPLE_TEXT_DATA)
+    assert is_within_root(item_path / "real.txt", item_path) is True
+    assert File(item_path=item_path, file_path=item_path / "real.txt").contents == SAMPLE_TEXT_DATA
+
+    # A CWD-relative path outside the item must not be rebased onto an absolute root
+    (tmp_path / "outside.txt").write_text("outside")
+    assert is_within_root("outside.txt", (tmp_path / item_path).resolve()) is False
+    with pytest.raises(InputError, match="outside of the item directory"):
+        File(item_path=(tmp_path / item_path).resolve(), file_path=Path("outside.txt"))
+
+    link = item_path / "linked.txt"
+    _symlink_or_skip(link, tmp_path / "outside.txt")
+    assert is_within_root(link, item_path) is False
+    with pytest.raises(InputError, match="outside of the item directory"):
+        File(item_path=item_path, file_path=link)

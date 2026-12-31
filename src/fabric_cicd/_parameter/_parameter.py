@@ -198,7 +198,11 @@ class Parameter:
         for param_file in template_files:
             # Reject templates that resolve outside of the allowed root before reading them;
             # this fails the whole parameter load rather than producing a partial merge
-            template_path = resolve_within_root(param_file_dir / str(param_file), self.parameter_root)
+            try:
+                template_path = resolve_within_root(param_file_dir / str(param_file), self.parameter_root)
+            except ValueError:
+                msg = "Invalid template parameter file path found under 'extend'"
+                raise ParameterFileError(msg, logger) from None
             if template_path is None:
                 msg = constants.PARAMETER_MSGS["template_path_outside_root"].format(param_file, self.parameter_root)
                 raise ParameterFileError(msg, logger)
@@ -1049,8 +1053,8 @@ class Parameter:
             # valid item directory with .platform file within
             if ".platform" in files:
                 item_metadata_path = Path(directory, ".platform")
-                if not is_within_root(item_metadata_path, self.repository_directory):
-                    logger.debug(f"Skipping {item_metadata_path} as it resolves outside of the repository directory")
+                if not is_within_root(item_metadata_path, directory):
+                    logger.debug(f"Skipping .platform in '{directory}' as it resolves outside of its item directory")
                     continue
                 with Path.open(item_metadata_path, encoding="utf-8") as file:
                     item_metadata = json.load(file)
