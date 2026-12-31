@@ -253,7 +253,7 @@ def _operation_url(operation_id: str, result: bool) -> str:
     Returns:
         str: The absolute URL to poll.
     """
-    operation_url = f"{constants.DEFAULT_API_ROOT_URL}/v1/operations/{operation_id}"
+    operation_url = f"{constants.DEFAULT_API_ROOT_URL.rstrip('/')}/v1/operations/{operation_id}"
     return f"{operation_url}/result" if result else operation_url
 
 

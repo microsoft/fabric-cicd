@@ -89,14 +89,6 @@ def validate_api_url(url: str, label: str) -> str:
     return f"https://{hostname.lower()}"
 
 
-def validate_api_root_constants() -> None:
-    """Validate and normalize the configured API root constants, including direct assignments."""
-    import fabric_cicd.constants as constants
-
-    constants.DEFAULT_API_ROOT_URL = validate_api_url(constants.DEFAULT_API_ROOT_URL, "constants.DEFAULT_API_ROOT_URL")
-    constants.FABRIC_API_ROOT_URL = validate_api_url(constants.FABRIC_API_ROOT_URL, "constants.FABRIC_API_ROOT_URL")
-
-
 def validate_env_var_api_url(env_var_name: str, default_value: str) -> str:
     """
     Validates and returns the API URL from an environment variable.

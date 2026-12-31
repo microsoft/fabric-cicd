@@ -17,7 +17,6 @@ from fixtures.mock_fabric_server import MOCK_SERVER_PORT, MockFabricServer
 import fabric_cicd
 import fabric_cicd._common._validate_env_vars as validate_env_vars
 import fabric_cicd.constants
-import fabric_cicd.fabric_workspace as fabric_workspace
 
 
 @pytest.fixture
@@ -38,7 +37,6 @@ def allow_localhost_http_for_integration(monkeypatch: pytest.MonkeyPatch):
         return real_validate(env_var_name, default_value)
 
     monkeypatch.setattr(validate_env_vars, "validate_env_var_api_url", _validate_api_url_test)
-    monkeypatch.setattr(fabric_workspace, "validate_api_root_constants", lambda: None)
     return
 
 

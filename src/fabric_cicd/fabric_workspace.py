@@ -30,7 +30,6 @@ from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, i
 from fabric_cicd._common._file import walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
-from fabric_cicd._common._validate_env_vars import validate_api_root_constants
 from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
@@ -117,8 +116,6 @@ class FabricWorkspace:
             validate_workspace_id,
             validate_workspace_name,
         )
-
-        validate_api_root_constants()
 
         # Validate token_credential. A TokenCredential is required to authenticate API requests
         token_credential = validate_token_credential(token_credential)

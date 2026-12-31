@@ -84,6 +84,23 @@ def test_invoke(setup_mocks, method, url, body, files):
     assert response["status_code"] == 200
 
 
+@pytest.mark.parametrize("status_code", [200, 201], ids=["ok", "created"])
+def test_invoke_successful_response_does_not_poll(setup_mocks, status_code):
+    """Test a successful 200 or 201 response completes after one request."""
+    _, mock_requests = setup_mocks
+    endpoint = _mock_endpoint(mock_requests)
+    mock_requests.return_value = Mock(
+        status_code=status_code,
+        headers={"Content-Type": "application/json"},
+        json=Mock(return_value={}),
+    )
+
+    response = endpoint.invoke("POST", "https://api.fabric.microsoft.com/v1/items")
+
+    assert response["status_code"] == status_code
+    assert mock_requests.call_count == 1
+
+
 def test_invoke_token_expired(setup_mocks, monkeypatch):
     """Test invoking endpoint when the Microsoft Entra token is expired and refreshed."""
     dl, mock_requests = setup_mocks
@@ -215,6 +232,23 @@ def test_invoke_poll_long_running_false_with_202(setup_mocks):
     assert mock_requests.call_count == 1  # Only one request, no polling
 
 
+def test_invoke_poll_202_without_location_or_operation_id_exits(setup_mocks):
+    """Test a 202 without Location or operation ID completes without a poll."""
+    _, mock_requests = setup_mocks
+    endpoint = _mock_endpoint(mock_requests)
+    mock_requests.return_value = Mock(
+        status_code=202,
+        headers={"Content-Type": "application/json"},
+        json=Mock(return_value={}),
+        text="",
+    )
+
+    response = endpoint.invoke("POST", "https://api.fabric.microsoft.com/v1/items")
+
+    assert response["status_code"] == 202
+    assert mock_requests.call_count == 1
+
+
 def test_invoke_poll_long_running_true_with_202(setup_mocks, monkeypatch):
     """Test invoke method with poll_long_running=True polls on 202 response."""
     _, mock_requests = setup_mocks
@@ -298,6 +332,60 @@ def test_invoke_polls_default_api_root_instead_of_location_host(setup_mocks, mon
         _OPERATION_URL,
         f"{_OPERATION_URL}/result",
     ]
+
+
+def test_invoke_polls_running_operation_on_configured_root_with_trailing_slash(setup_mocks, monkeypatch):
+    """Test running, succeeded, and result polls use the configured root without double slashes."""
+    _, mock_requests = setup_mocks
+    monkeypatch.setattr(constants, "DEFAULT_API_ROOT_URL", "https://msitapi.fabric.microsoft.com/")
+    foreign_location = f"https://evil.example.com/v1/operations/{_OPERATION_ID}"
+    mock_requests.side_effect = [
+        Mock(
+            status_code=202,
+            headers={
+                "Content-Type": "application/json",
+                "Location": foreign_location,
+                "x-ms-operation-id": _OPERATION_ID,
+            },
+            json=Mock(return_value={}),
+            text="{}",
+        ),
+        Mock(
+            status_code=200,
+            headers={"Content-Type": "application/json", "Location": foreign_location},
+            json=Mock(return_value={"status": "Running"}),
+            text='{"status": "Running"}',
+        ),
+        Mock(
+            status_code=200,
+            headers={
+                "Content-Type": "application/json",
+                "Location": "https://evil.example.com/v1/operations/result",
+            },
+            json=Mock(return_value={"status": "Succeeded"}),
+            text='{"status": "Succeeded"}',
+        ),
+        Mock(
+            status_code=200,
+            headers={"Content-Type": "application/json"},
+            json=Mock(return_value={"id": "item"}),
+            text='{"id": "item"}',
+        ),
+    ]
+    monkeypatch.setattr("time.sleep", lambda _: None)
+
+    response = _mock_endpoint(mock_requests).invoke("POST", "https://msitapi.fabric.microsoft.com/v1/items")
+
+    operation_url = f"https://msitapi.fabric.microsoft.com/v1/operations/{_OPERATION_ID}"
+    requested_urls = [call.kwargs["url"] for call in mock_requests.call_args_list]
+    assert response["body"] == {"id": "item"}
+    assert requested_urls == [
+        "https://msitapi.fabric.microsoft.com/v1/items",
+        operation_url,
+        operation_url,
+        f"{operation_url}/result",
+    ]
+    assert all("evil.example.com" not in request_url for request_url in requested_urls)
 
 
 def test_invoke_operation_result_falls_back_to_polled_operation_id(setup_mocks, monkeypatch):
