@@ -30,6 +30,11 @@ from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, i
 from fabric_cicd._common._file import walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
+from fabric_cicd._common._validate_env_vars import (
+    GENERAL_FABRIC_API_ROOT_URL,
+    is_workspace_api_url,
+    validate_api_url,
+)
 from fabric_cicd.constants import FeatureFlag, ItemType
 
 logger = logging.getLogger(__name__)
@@ -127,6 +132,19 @@ class FabricWorkspace:
         # different workspace don't retarget this instance.
         self._api_root_url = constants.DEFAULT_API_ROOT_URL
 
+        # A workspace-specific root only serves its own workspace, so other workspaces are
+        # looked up through the general root (configure_fabric_fqdn overwrites both constants).
+        self._uses_workspace_api_root = is_workspace_api_url(self._api_root_url)
+        self._general_api_root_url = (
+            GENERAL_FABRIC_API_ROOT_URL
+            if is_workspace_api_url(constants.FABRIC_API_ROOT_URL)
+            else constants.FABRIC_API_ROOT_URL
+        )
+
+        # Initialize workspaces cache (used in workspace name resolution below)
+        self._workspaces_cache: Optional[list[dict]] = None
+        self._workspaces_cache_lock = threading.Lock()
+
         # Set workspace_id class variable
         if workspace_id:
             self.workspace_id = validate_workspace_id(workspace_id)
@@ -207,12 +225,54 @@ class FabricWorkspace:
 
     def _resolve_workspace_id(self, workspace_name: str) -> str:
         """Resolve workspace ID based on the workspace name given."""
-        for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces"):
-            for workspace in response["body"]["value"]:
-                if workspace["displayName"] == workspace_name:
-                    return workspace["id"]
+        if self._uses_workspace_api_root:
+            workspaces = self._get_workspaces()
+        else:
+            # Generator, so that no further pages are requested after a match
+            workspaces = (
+                workspace
+                for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces")
+                for workspace in response["body"]["value"]
+            )
+        for workspace in workspaces:
+            if workspace["displayName"] == workspace_name:
+                return workspace["id"]
         msg = f"Workspace ID could not be resolved from workspace name: {workspace_name}."
         raise InputError(msg, logger)
+
+    def _get_workspaces(self) -> list[dict]:
+        """Return all accessible workspaces with their own API endpoint, fetching from the general API root on first call.
+
+        The result is cached so that subsequent calls during the same deployment
+        do not make additional API requests. Thread-safe via a lock.
+
+        Returns:
+            A list of workspace dictionaries from the Fabric List Workspaces API.
+        """
+        with self._workspaces_cache_lock:
+            if self._workspaces_cache is None:
+                # https://learn.microsoft.com/en-us/rest/api/fabric/core/workspaces/list-workspaces
+                url = f"{self._general_api_root_url}/v1/workspaces?preferWorkspaceSpecificEndpoints=true"
+                self._workspaces_cache = [
+                    workspace
+                    for response in iter_response_pages(self.endpoint, url)
+                    for workspace in response["body"]["value"]
+                ]
+
+            return self._workspaces_cache
+
+    def _get_workspace_api_root_url(self, workspace_id: str) -> str:
+        """Return the API root URL that serves the specified workspace."""
+        if not self._uses_workspace_api_root or workspace_id.lower() == self.workspace_id.lower():
+            return self._api_root_url
+
+        for workspace in self._get_workspaces():
+            if workspace["id"].lower() == workspace_id.lower() and workspace.get("apiEndpoint"):
+                # The bearer token is sent to this URL, so it must be a trusted Fabric host
+                return validate_api_url(workspace["apiEndpoint"], f"apiEndpoint of workspace {workspace_id}")
+
+        logger.debug(f"No workspace-specific API endpoint found for workspace: {workspace_id}. Using the general API.")
+        return self._general_api_root_url
 
     def _resolve_workspace_name(self) -> str:
         """Resolve workspace display name of the target workspace ID."""
@@ -224,7 +284,8 @@ class FabricWorkspace:
 
     def _lookup_item_attribute(self, workspace_id: str, item_type: str, item_name: str, attribute_name: str) -> str:
         """Lookup item attribute in the specified workspace based on item type and name."""
-        for response in iter_response_pages(self.endpoint, f"{self._api_root_url}/v1/workspaces/{workspace_id}/items"):
+        api_root_url = self._get_workspace_api_root_url(workspace_id)
+        for response in iter_response_pages(self.endpoint, f"{api_root_url}/v1/workspaces/{workspace_id}/items"):
             for item in response["body"]["value"]:
                 if item["type"] == item_type and item["displayName"] == item_name:
                     item_guid = item["id"]
@@ -277,9 +338,10 @@ class FabricWorkspace:
         # Get the property path for this attribute
         property_path = attribute_mappings[attribute_name]
 
+        api_root_url = self._get_workspace_api_root_url(workspace_id)
         response = self.endpoint.invoke(
             method="GET",
-            url=f"{self._api_root_url}/v1/workspaces/{workspace_id}/{item_type.lower()}s/{item_guid}",
+            url=f"{api_root_url}/v1/workspaces/{workspace_id}/{item_type.lower()}s/{item_guid}",
         )
         # Extract the attribute value using the path
         attribute_value = dpath.get(response, property_path, default="")

@@ -281,6 +281,7 @@ Additional notes:
         > - When using `$workspace` variables that reference other workspaces, ensure the executing identity has proper permissions to access the relevant workspace. 
         > - Workspace display names in cross-workspace variables (e.g., `$workspace.TestWorkspace.$id`) must be an exact, case-sensitive match.
         > - `$workspace.$name` returns the raw workspace display name. If the target value must remain URL-encoded, use `$workspace.$name_encoded` instead, which automatically percent-encodes the name (e.g., `My Workspace` becomes `My%20Workspace`).
+        > - When deploying to a private workspace through its workspace-specific API URL (see [Private Link Connection Failures](troubleshooting.md#private-link-connection-failures)), other workspaces are looked up by name through the general Fabric API, and their items are read through each workspace's own API endpoint. No change in `parameter.yml` is needed, but the machine running the deployment must be able to reach both the general Fabric API (`https://api.fabric.microsoft.com` by default) and the endpoint of each workspace whose items are referenced.
     
     <br>
     

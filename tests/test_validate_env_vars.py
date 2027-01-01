@@ -9,6 +9,8 @@ import requests
 from fabric_cicd._common._exceptions import InputError
 from fabric_cicd._common._validate_env_vars import (
     _VALID_HOSTNAME_REGEX,
+    _get_fabric_fqdn_url,
+    is_workspace_api_url,
     validate_api_url,
     validate_env_var_api_url,
     validate_extra_headers,
@@ -287,3 +289,35 @@ class TestValidateExtraHeaders:
             validator_accepts = False
 
         assert validator_accepts == requests_accepts
+
+
+class TestIsWorkspaceApiUrl:
+    """Tests for is_workspace_api_url."""
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            _get_fabric_fqdn_url("f953f3da-c5f0-4e36-a644-c85933e35e2f"),
+            _get_fabric_fqdn_url("F953F3DA-C5F0-4E36-A644-C85933E35E2F"),
+            "https://F953F3DAC5F04E36A644C85933E35E2F.ZF9.W.API.FABRIC.MICROSOFT.COM",
+            "https://f953f3dac5f04e36a644c85933e35e2f.zf9.w.api.fabric.microsoft.com/",
+        ],
+        ids=["lower_case", "upper_case_id", "upper_case_host", "trailing_slash"],
+    )
+    def test_workspace_specific_urls(self, url):
+        assert is_workspace_api_url(url) is True
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://api.fabric.microsoft.com",
+            "https://api.powerbi.com",
+            "https://msitapi.fabric.microsoft.com",
+            "https://contoso.api.fabric.microsoft.com",
+            "https://f953f3dac5f04e36a644c85933e35e2f.zf9.w.api.fabric.microsoft.com.contoso.com",
+            "",
+        ],
+        ids=["fabric", "powerbi", "msit", "other_subdomain", "foreign_suffix", "empty"],
+    )
+    def test_other_urls(self, url):
+        assert is_workspace_api_url(url) is False

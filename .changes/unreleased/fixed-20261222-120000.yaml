@@ -1,0 +1,8 @@
+kind: fixed
+body: Fix dynamic replacement variables that reference another workspace when deploying to a workspace with a workspace-level private link, and look up current values on repeated `publish_all_items` calls with the same `FabricWorkspace`
+time: 2026-12-22T12:00:00.0000000+01:00
+custom:
+    Author: PieterjanVL2
+    AuthorLink: https://github.com/PieterjanVL2
+    Issue: "1249"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1249
