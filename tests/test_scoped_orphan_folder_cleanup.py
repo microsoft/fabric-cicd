@@ -3,8 +3,11 @@
 
 """Protect unrelated workspace folders when orphan deletion is selective."""
 
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
+
+from fixtures.credentials import DummyTokenCredential
 
 from fabric_cicd import constants
 from fabric_cicd.fabric_workspace import FabricWorkspace
@@ -26,15 +29,17 @@ class RecordingEndpoint:
 
 
 def make_workspace(folders, deployed, repository=None, fail_item_delete=False):
-    ws = FabricWorkspace.__new__(FabricWorkspace)
-    ws._api_root_url = "https://api.fabric.microsoft.com"
-    ws.workspace_id = "12345678-1234-5678-abcd-1234567890ab"
+    ws = FabricWorkspace(
+        workspace_id="12345678-1234-5678-abcd-1234567890ab",
+        repository_directory=str(Path(__file__).parent),
+        token_credential=DummyTokenCredential(),
+        item_type_in_scope=["Notebook"],
+        skip_parameterization=True,
+    )
     ws.endpoint = RecordingEndpoint(fail_item_delete=fail_item_delete)
     ws.deployed_folders = dict(folders)
     ws.deployed_items = {"Notebook": dict(deployed)}
     ws.repository_items = {"Notebook": dict(repository or {})}
-    ws.item_type_in_scope = ["Notebook"]
-    ws.unpublish_responses = None
 
     def refresh_items():
         # Model a successful Fabric delete while preserving a failed deletion.

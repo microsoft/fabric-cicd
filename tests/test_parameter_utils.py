@@ -79,11 +79,13 @@ from fabric_cicd._parameter._utils import (
 
 
 def _extract_item_attribute(workspace_obj, variable, get_dataflow_name=False):
+    """Parse an item variable and pass it to the attribute resolver."""
     parsed_variable = parse_dynamic_variable(variable)
     return _resolve_item_attribute(workspace_obj, get_dataflow_name, parsed_variable)
 
 
 def _extract_workspace_id(workspace_obj, variable):
+    """Parse a workspace variable and pass it to the workspace resolver."""
     parsed_variable = parse_dynamic_variable(variable)
     return _resolve_workspace_id(workspace_obj, variable, parsed_variable)
 
@@ -149,8 +151,11 @@ class TestParameterUtilities:
                 "Source Dataflow": {"id": "source-dataflow-id"},
             }
         }
-        # Mock _refresh_deployed_items to avoid API calls in all tests using this fixture
+        mock_ws.deployed_items = {}
+        mock_ws._get_item_inventory.side_effect = lambda: (mock_ws.deployed_items, mock_ws.workspace_items)
+        # Mock inventory refreshes to avoid API calls in all tests using this fixture
         mock_ws._refresh_deployed_items = MagicMock()
+        mock_ws._refresh_item_inventory_for_attribute = MagicMock()
         return mock_ws
 
     def test_extract_find_value(self):
@@ -259,6 +264,7 @@ class TestParameterUtilities:
         ],
     )
     def test_parse_cross_workspace_item_variable_reports_missing_workspace_name(self, variable):
+        """Verify a cross-workspace item reference rejects an omitted or blank workspace name."""
         expected_message = constants.DYNAMIC_VARIABLE_MSGS["cross_workspace_name_missing"].format(variable)
 
         with pytest.raises(ParsingError, match=re.escape(expected_message)):
@@ -278,9 +284,11 @@ class TestParameterUtilities:
         ],
     )
     def test_parse_item_variable(self, variable, expected):
+        """Verify item parsing preserves dotted names and normalizes attribute syntax and case."""
         assert parse_item_variable(variable) == expected
 
     def test_parse_cross_workspace_item_variable_preserves_periods_in_item_name(self):
+        """Verify a cross-workspace item reference keeps periods in the item name."""
         variable = "$workspace.dev.$items.Notebook.Sales.Daily.$id"
 
         assert parse_cross_workspace_item_variable(variable) == (
@@ -298,12 +306,14 @@ class TestParameterUtilities:
         ],
     )
     def test_parse_item_variable_reports_missing_components(self, variable, message_key):
+        """Verify the parsing error distinguishes a missing type from a missing type and name."""
         expected_message = constants.DYNAMIC_VARIABLE_MSGS[message_key].format(variable)
 
         with pytest.raises(ParsingError, match=re.escape(expected_message)):
             parse_item_variable(variable)
 
     def test_parse_cross_workspace_item_variable_reports_invalid_attribute(self):
+        """Verify an unsupported cross-workspace attribute produces an error listing the supported attributes."""
         variable = "$workspace.dev.$items.Notebook.Example.$guid"
         expected_message = constants.DYNAMIC_VARIABLE_MSGS["cross_workspace_attribute"].format(
             variable,
@@ -327,6 +337,7 @@ class TestParameterUtilities:
         ],
     )
     def test_parse_dynamic_variable(self, variable, expected):
+        """Verify workspace and item references produce the expected parsed fields."""
         parsed = parse_dynamic_variable(variable)
 
         assert (
@@ -480,6 +491,7 @@ class TestParameterUtilities:
         ],
     )
     def test_extract_replace_value_parses_dynamic_variable_once(self, mock_workspace, variable):
+        """Verify replacement value resolution parses each dynamic reference only once."""
         with mock.patch(
             "fabric_cicd._parameter._utils.parse_dynamic_variable",
             wraps=parse_dynamic_variable,
@@ -577,6 +589,7 @@ class TestParameterUtilities:
         assert result is None
 
     def test_extract_item_attribute_rejects_missing_deployed_item_type(self, mock_workspace):
+        """Verify lookup reports an error when the item type is still missing after refresh."""
         mock_workspace.workspace_items = {}
 
         with pytest.raises(ParsingError, match="Item type 'Notebook' is invalid or not found in deployed items"):
@@ -590,10 +603,28 @@ class TestParameterUtilities:
         ],
     )
     def test_extract_item_attribute_handles_refresh_errors(self, mock_workspace, error, expected_message):
-        mock_workspace._refresh_deployed_items.side_effect = error
+        """Verify refresh failures surface as parsing errors without rewrapping existing parsing errors."""
+        mock_workspace._refresh_item_inventory_for_attribute.side_effect = error
 
         with pytest.raises(ParsingError, match=re.escape(expected_message)):
             _extract_item_attribute(mock_workspace, "$items.Notebook.Example.$id")
+
+    @pytest.mark.parametrize("initial_items", [{}, {"Lakehouse": {"Test_Lakehouse": {"sqlendpoint": ""}}}])
+    def test_extract_item_attribute_refreshes_missing_value(self, mock_workspace, initial_items):
+        """Verify a missing or empty attribute triggers one refresh and the next lookup reuses its value."""
+        mock_workspace.workspace_items = initial_items
+
+        def refresh(*_args):
+            """Simulate a refresh that supplies the missing SQL endpoint."""
+            mock_workspace.workspace_items = {"Lakehouse": {"Test_Lakehouse": {"sqlendpoint": "new-endpoint"}}}
+
+        mock_workspace._refresh_item_inventory_for_attribute.side_effect = refresh
+        variable = "$items.Lakehouse.Test_Lakehouse.$sqlendpoint"
+        assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
+        assert _extract_item_attribute(mock_workspace, variable) == "new-endpoint"
+        mock_workspace._refresh_item_inventory_for_attribute.assert_called_once_with(
+            "Lakehouse", "Test_Lakehouse", "sqlendpoint"
+        )
 
     def test_extract_workspace_id_direct(self, mock_workspace):
         """Tests _extract_workspace_id with direct workspace ID variable."""
@@ -654,6 +685,7 @@ class TestParameterUtilities:
             _extract_workspace_id(mock_workspace, "$workspace.test_workspace")
 
     def test_extract_workspace_id_rejects_unsupported_parsed_variable(self, mock_workspace):
+        """Verify the workspace resolver rejects a parsed item reference."""
         variable = "$workspace.invalid"
         parsed_variable = ParsedDynamicVariable(
             kind="item",
@@ -907,6 +939,7 @@ class TestParameterUtilities:
         with mock.patch("fabric_cicd._parameter._utils.process_input_path") as mock_process:
 
             def fake_process(_repository_directory, input_path):
+                """Return fixture paths for a filter, or None when no filter is supplied."""
                 # Mirror production: a missing/empty filter resolves to None, otherwise concrete paths.
                 if input_path is None:
                     return None
@@ -1977,6 +2010,7 @@ class TestPathUtilities:
         assert result is None
 
     def test_process_input_path_resolves_wildcards_from_relative_repository(self, tmp_path, monkeypatch):
+        """Verify a glob against a relative repository path returns absolute matches."""
         repository = tmp_path / "repository"
         repository.mkdir()
         expected_path = repository / "file.txt"
@@ -1992,15 +2026,18 @@ class TestPathUtilities:
 
         # Mock the helper functions and glob.has_magic
         def mock_process_regular_path(path, repo, valid_paths, _):
+            """Add the single configured literal path."""
             if path == "file1.txt":
                 valid_paths.add(repo / "file1.txt")
 
         def mock_process_wildcard_path(path, repo, valid_paths, _):
+            """Add both root text files for the configured wildcard."""
             if path == "*.txt":
                 valid_paths.add(repo / "file1.txt")
                 valid_paths.add(repo / "file2.txt")
 
         def mock_has_magic(path):
+            """Treat an asterisk as the wildcard marker for this test."""
             return "*" in path
 
         # Apply the mocks
@@ -2030,14 +2067,17 @@ class TestPathUtilities:
 
         # Mock the helper functions and glob.has_magic
         def mock_process_regular_path(path, _, valid_paths, __):
+            """Add configured matches for a literal input path."""
             if path in path_results and "*" not in path:
                 valid_paths.update(path_results[path])
 
         def mock_process_wildcard_path(path, _, valid_paths, __):
+            """Add configured matches for a wildcard input path."""
             if path in path_results and "*" in path:
                 valid_paths.update(path_results[path])
 
         def mock_has_magic(path):
+            """Treat an asterisk as the wildcard marker for this test."""
             return "*" in path
 
         # Apply the mocks
@@ -2062,6 +2102,7 @@ class TestPathUtilities:
 
         # Mock glob.has_magic to raise an exception
         def mock_has_magic(_):
+            """Simulate a wildcard detection failure for every input."""
             msg = "Mock exception in has_magic"
             raise ValueError(msg)
 
@@ -2098,6 +2139,7 @@ class TestPathUtilities:
 
         # Mock _validate_wildcard_syntax to return False for our test pattern
         def mock_validate_wildcard_syntax(pattern, _):
+            """Reject only the fixture's intentionally invalid pattern."""
             return pattern != "invalid*.txt"  # Return False only for our test pattern
 
         monkeypatch.setattr("fabric_cicd._parameter._utils._validate_wildcard_syntax", mock_validate_wildcard_syntax)
@@ -2123,6 +2165,7 @@ class TestPathUtilities:
         original_has_magic = glob_module.has_magic
 
         def mock_has_magic(path):
+            """Raise for the error fixture and use real wildcard detection for other paths."""
             if path == "error_path.txt":
                 msg = "Mock error for specific path"
                 raise ValueError(msg)
@@ -2132,6 +2175,7 @@ class TestPathUtilities:
 
         # Mock _resolve_file_path to return a valid path for specific files
         def mock_resolve_file_path(path, *_):
+            """Accept only paths that match the valid-file fixture."""
             if "valid_file.txt" in str(path):
                 return path
             return None
@@ -2161,6 +2205,7 @@ class TestPathUtilities:
         original_glob = Path.glob
 
         def patched_glob(self, pattern):
+            """Return fixed root and recursive matches, delegating other globs to Path.glob."""
             # Special case for our test - return predefined results
             if str(self) == str(temp_repository):
                 if pattern == "*.txt":
@@ -2183,12 +2228,14 @@ class TestPathUtilities:
 
         # Mock _set_wildcard_path_pattern to return our test pattern
         def mock_set_pattern(pattern, _repo, _log):
+            """Keep the root text-file pattern and map other inputs to the recursive pattern."""
             return "*.txt" if pattern == "*.txt" else "**/*.txt"
 
         monkeypatch.setattr("fabric_cicd._parameter._utils._set_wildcard_path_pattern", mock_set_pattern)
 
         # Mock _resolve_file_path to return valid paths
         def mock_resolve_path(path, _repo, _path_type, _log):
+            """Accept each glob match without further validation."""
             return path
 
         monkeypatch.setattr("fabric_cicd._parameter._utils._resolve_file_path", mock_resolve_path)
@@ -2212,6 +2259,7 @@ class TestPathUtilities:
 
         # Mock _resolve_file_path to return valid paths for specific files
         def mock_resolve_file_path(path, _repo, _path_type, _log):
+            """Resolve only the two fixture filenames used for relative and absolute paths."""
             if path.name == "file1.txt" or path.name == "file2.json":
                 return path.resolve()
             return None
@@ -2285,6 +2333,7 @@ class TestPathUtilities:
 
         # Set up a mock that raises an exception when checking if file exists
         def mock_path_exists(_):
+            """Simulate a permission failure during the file existence check."""
             msg = "Permission denied"
             raise PermissionError(msg)
 

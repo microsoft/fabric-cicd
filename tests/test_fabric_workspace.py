@@ -5,7 +5,9 @@ import base64
 import json
 import re
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event, Lock
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -13,8 +15,10 @@ import yaml
 from fixtures.credentials import DummyTokenCredential
 
 from fabric_cicd import configure_fabric_fqdn
+from fabric_cicd._common._exceptions import ParsingError
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._datapipeline import DataPipelinePublisher
+from fabric_cicd._parameter._utils import extract_replace_value
 from fabric_cicd.fabric_workspace import FabricWorkspace, constants
 
 
@@ -2133,6 +2137,224 @@ def test_dynamic_find_value_does_not_trigger_attribute_collection(temp_workspace
 
         assert workspace.workspace_items["Lakehouse"]["TestLH"]["sqlendpoint"] == ""
         assert workspace.workspace_items["Lakehouse"]["TestLH"]["sqlendpointid"] == ""
+
+
+def test_items_resolution_uses_complete_inventory_during_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify item references use the previous complete snapshot until the refresh finishes."""
+    items = [
+        {"type": "Lakehouse", "displayName": "TestLH", "description": "", "id": "lakehouse-id"},
+        {"type": "Notebook", "displayName": "TestNB", "description": "", "id": "notebook-id"},
+    ]
+    mock_endpoint.invoke.return_value = {"body": {"value": items}}
+    mock_endpoint.invoke.side_effect = None
+
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace._refresh_deployed_items()
+    original_inventory = workspace._get_item_inventory()
+    workspace.contains_param_item_vars = True
+    items.append({"type": "Notebook", "displayName": "NewNB", "description": "", "id": "new-notebook-id"})
+    collecting_attributes = Event()
+    finish_refresh = Event()
+
+    def get_item_attribute(*_args, **_kwargs):
+        """Pause metadata collection so the test can read the previous snapshot."""
+        collecting_attributes.set()
+        assert finish_refresh.wait(timeout=10)
+        return "endpoint"
+
+    with (
+        patch.object(workspace, "_get_item_attribute", side_effect=get_item_attribute),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        refresh = executor.submit(workspace._refresh_deployed_items)
+        try:
+            assert collecting_attributes.wait(timeout=5)
+            assert workspace.deployed_items["Notebook"]["TestNB"].guid == "notebook-id"
+            resolve = executor.submit(extract_replace_value, workspace, "$items.Notebook.TestNB.$id")
+            assert resolve.result(timeout=5) == "notebook-id"
+            assert workspace._get_item_inventory() is original_inventory
+        finally:
+            finish_refresh.set()
+        refresh.result(timeout=5)
+
+    deployed_items, workspace_items = workspace._get_item_inventory()
+    assert deployed_items["Notebook"]["NewNB"].guid == workspace_items["Notebook"]["NewNB"]["id"] == "new-notebook-id"
+    assert extract_replace_value(workspace, "$items.Notebook.NewNB.$id") == "new-notebook-id"
+
+
+def test_failed_inventory_refresh_preserves_snapshot_and_refresh_lock(
+    temp_workspace_dir,
+    valid_workspace_id,
+    mock_endpoint,
+):
+    """Verify a failed refresh leaves the snapshot intact and releases the refresh lock."""
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+    workspace.deployed_items = {"Notebook": {"A": Item("Notebook", "A", "", "a-guid")}}
+    workspace.workspace_items = {"Notebook": {"A": {"id": "a-guid"}}}
+    original_inventory = workspace._get_item_inventory()
+
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=RuntimeError("refresh failed")),
+        pytest.raises(RuntimeError, match="refresh failed"),
+    ):
+        workspace._refresh_deployed_items()
+
+    assert workspace._get_item_inventory() is original_inventory
+
+    replacement = (
+        {"Notebook": {"B": Item("Notebook", "B", "", "b-guid")}},
+        {"Notebook": {"B": {"id": "b-guid"}}},
+    )
+    with patch.object(workspace, "_build_item_inventory", return_value=replacement):
+        workspace._refresh_deployed_items()
+
+    assert workspace._get_item_inventory() == replacement
+
+
+def test_concurrent_refreshes_are_serialized(
+    temp_workspace_dir,
+    valid_workspace_id,
+    mock_endpoint,
+):
+    """Verify a second refresh cannot start building while the first holds the refresh lock."""
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+
+    first_build_started = Event()
+    finish_first_build = Event()
+    second_build_started = Event()
+    refresh_lock = _SignalingLock()
+    build_count = 0
+
+    def build_inventory():
+        """Hold the first build open and record when the second build starts."""
+        nonlocal build_count
+        build_count += 1
+        if build_count == 1:
+            first_build_started.set()
+            assert finish_first_build.wait(timeout=10)
+        else:
+            second_build_started.set()
+        return ({}, {})
+
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=build_inventory),
+        patch.object(workspace, "_item_inventory_refresh_lock", refresh_lock),
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(workspace._refresh_deployed_items)
+        try:
+            assert first_build_started.wait(timeout=5)
+            second = executor.submit(workspace._refresh_deployed_items)
+            assert refresh_lock.waiting.wait(timeout=5), "Second refresh did not contend for the refresh lock"
+            assert not second_build_started.is_set()
+        finally:
+            finish_first_build.set()
+
+        first.result(timeout=5)
+        second.result(timeout=5)
+
+    assert build_count == 2
+    assert second_build_started.is_set()
+
+
+class _SignalingLock:
+    """Lock that signals when a caller has to wait for it."""
+
+    def __init__(self):
+        """Initialize the lock and its contention event."""
+        self._lock = Lock()
+        self.waiting = Event()
+
+    def __enter__(self):
+        """Acquire the lock, signaling if another caller already holds it."""
+        if not self._lock.acquire(blocking=False):
+            self.waiting.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *_args):
+        """Release the lock when leaving the context."""
+        self._lock.release()
+
+
+def test_concurrent_attribute_misses_share_one_refresh(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify concurrent misses reuse the first refresh when it supplies the missing value."""
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace._item_inventory_refresh_lock = _SignalingLock()
+    refreshed_inventory = (
+        {"Lakehouse": {"NewLH": Item("Lakehouse", "NewLH", "", "lakehouse-id")}},
+        {"Lakehouse": {"NewLH": {"id": "lakehouse-id"}}},
+    )
+    build_started = Event()
+    finish_build = Event()
+
+    def build_inventory():
+        """Pause the build so the second lookup can contend for the refresh lock."""
+        build_started.set()
+        assert finish_build.wait(timeout=10)
+        return refreshed_inventory
+
+    variable = "$items.Lakehouse.NewLH.$id"
+    with (
+        patch.object(workspace, "_build_item_inventory", side_effect=build_inventory) as build,
+        ThreadPoolExecutor(max_workers=2) as executor,
+    ):
+        first = executor.submit(extract_replace_value, workspace, variable)
+        try:
+            assert build_started.wait(timeout=5)
+            second = executor.submit(extract_replace_value, workspace, variable)
+            assert workspace._item_inventory_refresh_lock.waiting.wait(timeout=5)
+        finally:
+            finish_build.set()
+
+        assert first.result(timeout=5) == "lakehouse-id"
+        assert second.result(timeout=5) == "lakehouse-id"
+
+    build.assert_called_once()
+    assert workspace._get_item_inventory() is refreshed_inventory
+
+
+def test_attribute_miss_rebuilds_when_value_is_still_absent(temp_workspace_dir, valid_workspace_id, mock_endpoint):
+    """Verify an empty attribute triggers a rebuild before the lookup reports it missing."""
+    with patch("fabric_cicd.fabric_workspace.FabricEndpoint", return_value=mock_endpoint):
+        workspace = FabricWorkspace(
+            workspace_id=valid_workspace_id,
+            repository_directory=str(temp_workspace_dir),
+            token_credential=DummyTokenCredential(),
+        )
+    workspace.workspace_items = {"Lakehouse": {"PendingLH": {"id": "lakehouse-id", "sqlendpoint": ""}}}
+
+    with (
+        patch.object(workspace, "_build_item_inventory", return_value=({}, workspace.workspace_items)) as build,
+        pytest.raises(
+            ParsingError,
+            match=re.escape("Value does not exist for attribute 'sqlendpoint' in the Lakehouse item 'PendingLH'"),
+        ),
+    ):
+        extract_replace_value(workspace, "$items.Lakehouse.PendingLH.$sqlendpoint")
+
+    build.assert_called_once()
 
 
 def test_refresh_deployed_items_tolerates_missing_sqlendpoint(temp_workspace_dir, valid_workspace_id, caplog):
