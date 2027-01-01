@@ -77,11 +77,14 @@ class LakehousePublisher(ItemPublisher):
                 skip_publish_logging=True,
             )
         else:
+            # Only needed to create the lakehouse, so the file of a deployed lakehouse is not used
             creation_payload = next(
                 (
                     {"enableSchemas": True}
                     for file in item.item_files
-                    if file.relative_path == LAKEHOUSE_METADATA_FILE and "defaultSchema" in file.contents
+                    if not item.guid
+                    and file.relative_path == LAKEHOUSE_METADATA_FILE
+                    and "defaultSchema" in file.contents
                 ),
                 None,
             )

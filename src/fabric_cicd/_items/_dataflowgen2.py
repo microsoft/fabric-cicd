@@ -7,7 +7,7 @@ import logging
 import re
 
 from fabric_cicd import FabricWorkspace, constants
-from fabric_cicd._common._exceptions import ParsingError
+from fabric_cicd._common._exceptions import FileTypeError, ParsingError
 from fabric_cicd._common._file import File
 from fabric_cicd._common._item import Item
 from fabric_cicd._items._base_publisher import ItemPublisher, ParallelConfig
@@ -55,11 +55,20 @@ def set_dataflow_publish_order(workspace_obj: FabricWorkspace, item_type: str) -
     # Otherwise, collect dataflow items with a source dataflow
     for item in workspace_obj.repository_items.get(item_type, {}).values():
         for file in item.item_files:
+            if file.type != "text" or not str(file.file_path).endswith(".pq"):
+                continue
+            try:
+                contents = file.contents
+            except FileTypeError:
+                # A file that cannot be read does not matter if its dataflow is not published
+                if item.skip_publish:
+                    continue
+                raise
             # Check if a dataflow is referenced in the file
-            if file.type == "text" and str(file.file_path).endswith(".pq") and contains_source_dataflow(file.contents):
+            if contains_source_dataflow(contents):
                 # Try to get info associated with the dataflow reference
                 dataflow_name, dataflow_workspace_id, dataflow_id = get_source_dataflow_name(
-                    workspace_obj, file.contents, item.name, file.file_path
+                    workspace_obj, contents, item.name, file.file_path
                 )
                 # If the dataflow is found in the repository, add it to the dependencies dictionary
                 if dataflow_name:
