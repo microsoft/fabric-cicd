@@ -4,7 +4,6 @@
 """Functions to process and deploy Environment item."""
 
 import logging
-import re
 
 import dpath
 import yaml
@@ -134,34 +133,23 @@ def _resolve_pool_id(pools: list[dict], pool_name: str, pool_type: str) -> str:
     raise InputError(msg, logger)
 
 
-def _check_environment_publish_state(fabric_workspace_obj: FabricWorkspace, initial_check: bool = False) -> None:
+def _check_environment_publish_state(
+    fabric_workspace_obj: FabricWorkspace, environment_names: list[str], initial_check: bool = False
+) -> None:
     """
-    Checks the publish state of environments after deployment.
+    Checks the publish state of the given environments.
 
     Args:
         fabric_workspace_obj: The FabricWorkspace object.
+        environment_names: Names of the environments to check. The caller passes the environments
+            selected for publishing (before publishing) or submitted for publishing (after), so the
+            publish filters are not applied again here.
         initial_check: Flag to ignore publish failures on initial check.
     """
     ongoing_publish = True
     iteration = 1
 
-    environments = fabric_workspace_obj.repository_items.get(ItemType.ENVIRONMENT.value, {})
-    filtered_environments = [
-        k
-        for k in environments
-        if (
-            # Check exclude regex
-            (
-                not fabric_workspace_obj.publish_item_name_exclude_regex
-                or not re.search(fabric_workspace_obj.publish_item_name_exclude_regex, k)
-            )
-            # Check items_to_include list
-            and (
-                fabric_workspace_obj.items_to_include is None
-                or k + ".Environment" in fabric_workspace_obj.items_to_include
-            )
-        )
-    ]
+    filtered_environments = list(environment_names)
 
     if not filtered_environments:
         logger.debug("No environments to check publish state for — skipping.")
@@ -250,6 +238,21 @@ class EnvironmentPublisher(ItemPublisher):
     has_async_publish_check = True
     func_process_file = staticmethod(_process_environment_file)
 
+    def __init__(self, fabric_workspace_obj: FabricWorkspace) -> None:
+        """Initialize the publisher and track the environments submitted for publishing."""
+        super().__init__(fabric_workspace_obj)
+        self._submitted_environments: set[str] = set()
+
+    def _environment_names(self, selected: set[str]) -> list[str]:
+        """Return the given environment names in repository order."""
+        environments = self.fabric_workspace_obj.repository_items.get(self.item_type, {})
+        return [name for name in environments if name in selected]
+
+    def _submit_publish(self, item_name: str) -> None:
+        """Submit the publish request for an environment and remember that it was submitted."""
+        _submit_environment_publish(self.fabric_workspace_obj, item_name)
+        self._submitted_environments.add(item_name)
+
     def publish_one(self, item_name: str, item: Item) -> None:
         """Publish a single Environment item."""
         self.fabric_workspace_obj._publish_item(
@@ -260,15 +263,22 @@ class EnvironmentPublisher(ItemPublisher):
         )
         if item.skip_publish:
             return
-        _submit_environment_publish(self.fabric_workspace_obj, item_name)
+        self._submit_publish(item_name)
 
     def pre_publish_all(self) -> None:
-        """Check environment publish state before publishing."""
-        _check_environment_publish_state(self.fabric_workspace_obj, True)
+        """Check the publish state of the environments selected for publishing before publishing them.
+
+        Runs after the publish filters, which set ``skip_publish`` on the environments that are not selected.
+        """
+        environments = self.fabric_workspace_obj.repository_items.get(self.item_type, {})
+        selected = {name for name, item in environments.items() if not item.skip_publish}
+        _check_environment_publish_state(self.fabric_workspace_obj, self._environment_names(selected), True)
 
     def post_publish_all_check(self) -> None:
-        """Check environment publish state after all environments have been published."""
-        _check_environment_publish_state(self.fabric_workspace_obj, False)
+        """Check the publish state of the environments that were submitted for publishing."""
+        _check_environment_publish_state(
+            self.fabric_workspace_obj, self._environment_names(self._submitted_environments), False
+        )
 
     def post_publish_all(self) -> None:
         """Submit environment publish for each item after bulk upload."""
@@ -276,4 +286,4 @@ class EnvironmentPublisher(ItemPublisher):
             log_header(logger, "Publishing Environments")
             for item_name, item in self.fabric_workspace_obj.repository_items.get(self.item_type, {}).items():
                 if not item.skip_publish:
-                    _submit_environment_publish(self.fabric_workspace_obj, item_name)
+                    self._submit_publish(item_name)

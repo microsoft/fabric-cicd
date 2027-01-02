@@ -88,8 +88,8 @@ class ItemPublisher(Publisher):
     - Overriding post_publish_all_check() for async publish state verification
 
     Publish Lifecycle:
-        1. pre_publish_all()
-        2. get_items_to_publish()
+        1. get_items_to_publish() and the publish filters
+        2. pre_publish_all()
         3. publish_one() - called for each item
         4. post_publish_all()
         5. post_publish_all_check() - if has_async_publish_check
@@ -483,8 +483,8 @@ class ItemPublisher(Publisher):
         """
         Execute the publish operation for this item type.
 
-        1. Calls pre_publish_all() for any setup operations
-        2. Gets items via get_items_to_publish() and applies publish filters
+        1. Gets items via get_items_to_publish() and applies publish filters
+        2. Calls pre_publish_all() for any setup operations
         3. Publishes items (parallel or sequential based on parallel_config)
         4. Calls post_publish_all() for any finalization
         5. Raises PublishError if any items failed, including a post_publish_all() error if that also failed
@@ -498,7 +498,6 @@ class ItemPublisher(Publisher):
             PublishError: If one or more items failed to publish. If post_publish_all() also
                 raised, its error is in ``post_publish_error`` and in the message.
         """
-        self.pre_publish_all()
         items = self.get_items_to_publish()
 
         # Mark excluded items as skip_publish=True so post_publish_all() hooks
@@ -512,6 +511,9 @@ class ItemPublisher(Publisher):
             for name, item in items.items()
             if not self.fabric_workspace_obj._apply_publish_filters(item, name, self.item_type)
         }
+
+        # Run after the filters so pre_publish_all() sees the same selection (skip_publish) as bulk publishing
+        self.pre_publish_all()
 
         if not items:
             self.post_publish_all()
