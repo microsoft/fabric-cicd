@@ -27,7 +27,7 @@ from fabric_cicd._common._exceptions import (
     ParsingError,
 )
 from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
-from fabric_cicd._common._file import walk_directory
+from fabric_cicd._common._file import File, walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -615,12 +615,78 @@ class FabricWorkspace:
                 "queryserviceuri": query_service_uri,
             }
 
-    def _replace_logical_ids(self, raw_file: str) -> str:
+    def _has_cross_workspace_report_override(
+        self, logical_id: str, item_obj: Optional[Item], file_obj: Optional[File]
+    ) -> bool:
+        """
+        Check whether a Report explicitly maps a referenced Semantic Model to another workspace.
+
+        The Report processor first converts a byPath reference to the referenced model's
+        logical ID. A find_replace rule can then map that logical ID to the deployed item
+        ID in another workspace. Keep the logical ID intact here so that parameterization
+        can perform that lookup after this method returns.
+        """
+        if (
+            item_obj is None
+            or file_obj is None
+            or item_obj.type != ItemType.REPORT.value
+            or not self.environment_parameter.get("find_replace")
+        ):
+            return False
+
+        from fabric_cicd._parameter._utils import (
+            check_replacement,
+            extract_parameter_filters,
+            parse_dynamic_variable,
+            process_environment_key,
+        )
+
+        for parameter_dict in self.environment_parameter.get("find_replace", []):
+            if not isinstance(parameter_dict, dict) or parameter_dict.get("find_value") != logical_id:
+                continue
+
+            # This override is deliberately limited to an exact logical-ID match.
+            if str(parameter_dict.get("is_regex", "")).lower() == "true":
+                continue
+
+            replace_value_dict = parameter_dict.get("replace_value", {})
+            if not isinstance(replace_value_dict, dict):
+                continue
+            replace_value = process_environment_key(self.environment, dict(replace_value_dict)).get(self.environment)
+            if not isinstance(replace_value, str) or not replace_value.startswith(constants.WORKSPACE_VARIABLE_PREFIX):
+                continue
+
+            parsed_variable = parse_dynamic_variable(replace_value)
+            if (
+                parsed_variable.kind != "item"
+                or not parsed_variable.workspace_name
+                or parsed_variable.item_type != ItemType.SEMANTIC_MODEL.value
+            ):
+                continue
+
+            input_type, input_name, input_path = extract_parameter_filters(self, parameter_dict)
+            if check_replacement(
+                input_type,
+                input_name,
+                input_path,
+                item_obj.type,
+                item_obj.name,
+                file_obj.file_path,
+            ):
+                return True
+
+        return False
+
+    def _replace_logical_ids(
+        self, raw_file: str, item_obj: Optional[Item] = None, file_obj: Optional[File] = None
+    ) -> str:
         """
         Replaces logical IDs with deployed GUIDs in the raw file content.
 
         Args:
             raw_file: The raw file content where logical IDs need to be replaced.
+            item_obj: Optional item whose definition is being processed.
+            file_obj: Optional file whose contents are being processed.
         """
         for item_name in self.repository_items.values():
             for item_details in item_name.values():
@@ -632,8 +698,26 @@ class FabricWorkspace:
                     continue
 
                 if logical_id in raw_file:
+                    # A cross-workspace Report binding is parameterized after logical-ID
+                    # replacement. Leave the logical ID in place for that later step.
+                    if (
+                        item_details.type == ItemType.SEMANTIC_MODEL.value
+                        and self._has_cross_workspace_report_override(logical_id, item_obj, file_obj)
+                    ):
+                        continue
+
                     if item_guid == "":
                         msg = f"Cannot replace logical ID '{logical_id}' as referenced item is not yet deployed."
+                        if (
+                            item_details.type == ItemType.SEMANTIC_MODEL.value
+                            and item_obj is not None
+                            and item_obj.type == ItemType.REPORT.value
+                        ):
+                            msg += (
+                                " If this Report references a Semantic Model in another workspace, add a "
+                                "`find_replace` rule mapping this logical ID to a cross-workspace dynamic "
+                                "reference such as `$workspace.Data.$items.SemanticModel.ModelName.$id`."
+                            )
                         raise ParsingError(msg, logger)
                     raw_file = raw_file.replace(logical_id, item_guid)
 
@@ -856,7 +940,7 @@ class FabricWorkspace:
                         # Apply default processing for all other item definition files
                         else:
                             file.contents = func_process_file(self, item, file) if func_process_file else file.contents
-                            file.contents = self._replace_logical_ids(file.contents)
+                            file.contents = self._replace_logical_ids(file.contents, item, file)
                             file.contents = self._replace_parameters(file, item)
                             file.contents = self._replace_workspace_ids(file.contents, item)
 

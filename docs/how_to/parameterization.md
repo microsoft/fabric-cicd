@@ -1332,9 +1332,24 @@ Reports can reference Semantic Models in two ways: `byPath` (relative path to a 
 
 #### Parameterization Overview
 
-**`byPath` - No Parameterization Needed**
+**`byPath` - Automatic Conversion, with Optional Cross-Workspace Mapping**
 
 When a Report uses `byPath` to reference a Semantic Model in the same repository, the library automatically converts it to `byConnection` format during deployment. The Semantic Model must exist in the repository for this to work.
+
+When the Report and Semantic Model are deployed to different workspaces, add a `find_replace` rule that maps the Semantic Model's logical ID (from its `.platform` file) to its ID in the destination workspace. The Report conversion keeps that logical ID until the rule resolves the cross-workspace item reference.
+
+For example, when deploying a Report to the `Reports` workspace and its Semantic Model to the `Data` workspace:
+
+```yaml
+find_replace:
+    - find_value: "11111111-1111-4111-8111-111111111111" # Semantic Model config.logicalId
+      replace_value:
+          PROD: "$workspace.Data.$items.SemanticModel.Sales Model.$id"
+      item_type: "Report"
+      file_path: "/Sales Report.Report/definition.pbir"
+```
+
+Use the actual `config.logicalId` from the referenced model's `.platform` file, and the actual workspace and Semantic Model names for each environment. The deploying identity must be able to access the referenced workspace. Add one rule for each cross-workspace model reference that needs a different target.
 
 **`byConnection` - Requires Parameterization**
 
