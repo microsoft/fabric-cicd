@@ -245,6 +245,7 @@
 - **Parameterization:**
     - Reports connected to Semantic Models outside of the same workspace always point to the original Semantic Model unless parameterized in the `parameter.yml` file.
     - Reports with `byPath` references to Semantic Models within the same workspace are automatically re-pointed to the new item in the target workspace.
+    - For a `byPath` reference whose Semantic Model is deployed to a different workspace, use a `find_replace` rule to map the model's `.platform` `config.logicalId` to a cross-workspace dynamic item reference (for example, `$workspace.Data.$items.SemanticModel.Sales Model.$id`). See [Reports Parameterization Example](../how_to/parameterization.md#reports).
     - Reports with `byConnection` references to Semantic Models within or outside of the same workspace can be parameterized using `find_replace` or `key_value_replace` parameters to update workspace IDs, semantic model names, and semantic model IDs in the connection string. See [Reports Parameterization Example](../how_to/parameterization.md#reports).
 
 ## Semantic Model
