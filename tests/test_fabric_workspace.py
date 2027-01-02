@@ -906,6 +906,75 @@ find_replace:
     assert 'SERVER_NAME="ppe-server.database.windows.net"' in result
 
 
+def test_report_by_path_can_bind_semantic_model_in_another_workspace(
+    patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
+):
+    """A Report byPath model reference can be parameterized to a different workspace."""
+    model_logical_id = "11111111-1111-4111-8111-111111111111"
+    target_model_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    model_dir = temp_workspace_dir / "Sales Model.SemanticModel"
+    report_dir = temp_workspace_dir / "Sales Report.Report"
+    model_dir.mkdir()
+    report_dir.mkdir()
+
+    model_metadata = {
+        "metadata": {"type": "SemanticModel", "displayName": "Sales Model"},
+        "config": {"logicalId": model_logical_id},
+    }
+    report_metadata = {
+        "metadata": {"type": "Report", "displayName": "Sales Report"},
+        "config": {"logicalId": "22222222-2222-4222-8222-222222222222"},
+    }
+    (model_dir / ".platform").write_text(json.dumps(model_metadata), encoding="utf-8")
+    (report_dir / ".platform").write_text(json.dumps(report_metadata), encoding="utf-8")
+    definition = {
+        "$schema": (
+            "https://developer.microsoft.com/json-schemas/fabric/item/report/"
+            "definitionProperties/2.0.0/schema.json"
+        ),
+        "datasetReference": {"byPath": {"path": "../Sales Model.SemanticModel"}},
+    }
+    (report_dir / "definition.pbir").write_text(json.dumps(definition), encoding="utf-8")
+    parameter_content = f"""
+find_replace:
+    - find_value: "{model_logical_id}"
+      replace_value:
+        PPE: "$workspace.Data.$items.SemanticModel.Sales Model.$id"
+      item_type: "Report"
+      file_path: "/Sales Report.Report/definition.pbir"
+"""
+    (temp_workspace_dir / "parameter.yml").write_text(parameter_content, encoding="utf-8")
+
+    workspace = patched_fabric_workspace(
+        workspace_id=valid_workspace_id,
+        repository_directory=str(temp_workspace_dir),
+        item_type_in_scope=["Report"],
+        environment="PPE",
+    )
+    workspace._resolve_workspace_id = MagicMock(return_value="data-workspace-id")
+    workspace._lookup_item_attribute = MagicMock(return_value=target_model_id)
+
+    report_item = workspace.repository_items["Report"]["Sales Report"]
+    report_file = next(file for file in report_item.item_files if file.file_path.name == "definition.pbir")
+
+    from fabric_cicd._items._report import func_process_file
+
+    # The byPath conversion writes the source model's logical ID into the connection string.
+    report_file.contents = func_process_file(workspace, report_item, report_file)
+    processed = workspace._replace_logical_ids(report_file.contents, report_item, report_file)
+
+    # The missing local model GUID is intentionally deferred to cross-workspace parameterization.
+    assert model_logical_id in processed
+    report_file.contents = processed
+    result = json.loads(workspace._replace_parameters(report_file, report_item))
+
+    assert result["datasetReference"]["byConnection"]["pbiModelDatabaseName"] == target_model_id
+    workspace._resolve_workspace_id.assert_called_once_with("Data")
+    workspace._lookup_item_attribute.assert_called_once_with(
+        "data-workspace-id", "SemanticModel", "Sales Model", "id"
+    )
+
+
 def test_key_value_replace_notebook_py_not_treated_as_yaml(
     patched_fabric_workspace, temp_workspace_dir, valid_workspace_id
 ):
