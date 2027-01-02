@@ -169,4 +169,4 @@ class TestCallSites:
         workspace.repository_items = {"Environment": {"Env": object()}}
 
         with pytest.raises(Exception, match="Publish failed for Environment 'Env'"):
-            _check_environment_publish_state(workspace)
+            _check_environment_publish_state(workspace, ["Env"])

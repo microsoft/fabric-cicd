@@ -1,0 +1,8 @@
+kind: fixed
+body: Check the publish state of only the Environments selected and submitted for publishing, so publish filters no longer hide a failed publish or fail the deployment for a skipped Environment
+time: 2027-01-02T12:00:00+05:30
+custom:
+    Author: tarunmeenaofficial-droid
+    AuthorLink: https://github.com/tarunmeenaofficial-droid
+    Issue: "1252"
+    IssueLink: https://github.com/microsoft/fabric-cicd/issues/1252
