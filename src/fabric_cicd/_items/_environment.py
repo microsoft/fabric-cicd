@@ -4,7 +4,6 @@
 """Functions to process and deploy Environment item."""
 
 import logging
-import re
 
 import dpath
 import yaml
@@ -145,22 +144,12 @@ def _check_environment_publish_state(fabric_workspace_obj: FabricWorkspace, init
     ongoing_publish = True
     iteration = 1
 
-    environments = fabric_workspace_obj.repository_items.get(ItemType.ENVIRONMENT.value, {})
+    environment_publisher = EnvironmentPublisher(fabric_workspace_obj)
+    environments = environment_publisher.get_items_to_publish()
     filtered_environments = [
-        k
-        for k in environments
-        if (
-            # Check exclude regex
-            (
-                not fabric_workspace_obj.publish_item_name_exclude_regex
-                or not re.search(fabric_workspace_obj.publish_item_name_exclude_regex, k)
-            )
-            # Check items_to_include list
-            and (
-                fabric_workspace_obj.items_to_include is None
-                or k + ".Environment" in fabric_workspace_obj.items_to_include
-            )
-        )
+        item_name
+        for item_name, item in environments.items()
+        if not fabric_workspace_obj._apply_publish_filters(item, item_name, ItemType.ENVIRONMENT.value)
     ]
 
     if not filtered_environments:

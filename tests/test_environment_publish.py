@@ -1,9 +1,11 @@
 from pathlib import Path
 from typing import ClassVar
 
+import pytest
 import yaml
 
 from fabric_cicd._items import _environment as env_module
+from fabric_cicd.fabric_workspace import FabricWorkspace
 
 
 class DummyFile:
@@ -473,3 +475,108 @@ def test_end_to_end_environment_with_libraries(tmp_path):
     assert any("updateDefinition" in u for u in urls), "updateDefinition call missing"
     assert any(u.endswith("/staging/publish?beta=False") for u in urls), "Publish submit missing"
     assert not any("sparkcompute" in u for u in urls), "Unexpected sparkcompute PATCH call"
+
+# ---------- publish-state filter regression tests ----------
+
+
+class FakePublishStateEndpoint:
+    def __init__(self, environment_name):
+        self.environment_name = environment_name
+        self.calls = []
+
+    def invoke(self, method=None, url=None, **_kwargs):
+        self.calls.append((method, url))
+        if method == "GET" and url.endswith("/environments/"):
+            return {
+                "body": {
+                    "value": [
+                        {
+                            "displayName": self.environment_name,
+                            "properties": {"publishDetails": {"state": "Failed"}},
+                        }
+                    ]
+                }
+            }
+        return {"body": {"value": []}}
+
+
+class FakePublishStateWorkspace:
+    _apply_publish_filters = FabricWorkspace._apply_publish_filters
+    _apply_folder_path_filters = FabricWorkspace._apply_folder_path_filters
+
+    def __init__(
+        self,
+        environment_name,
+        environment,
+        *,
+        items_to_include=None,
+        item_name_exclude_regex=None,
+        folder_path_exclude_regex=None,
+        folder_path_to_include=None,
+    ):
+        self.repository_items = {"Environment": {environment_name: environment}}
+        self.items_to_include = items_to_include
+        self.publish_item_name_exclude_regex = item_name_exclude_regex
+        self.publish_folder_path_exclude_regex = folder_path_exclude_regex
+        self.publish_folder_path_to_include = folder_path_to_include
+        self.bulk_publish_enabled = False
+        self.base_api_url = "https://api.example"
+        self.endpoint = FakePublishStateEndpoint(environment_name)
+
+
+def test_environment_publish_state_uses_publish_name_regex_semantics():
+    """A substring match must not exclude a name when the publish regex only matches prefixes."""
+    environment = DummyItem("LoadTest", [])
+    environment.folder_path = ""
+    workspace = FakePublishStateWorkspace(
+        "LoadTest",
+        environment,
+        item_name_exclude_regex="Test",
+    )
+
+    with pytest.raises(Exception, match="Publish failed for Environment 'LoadTest'"):
+        env_module._check_environment_publish_state(workspace)
+
+
+def test_environment_publish_state_uses_case_insensitive_items_to_include():
+    """The publish-state check must honor the case-insensitive include list used by publishing."""
+    environment = DummyItem("LoadTest", [])
+    environment.folder_path = ""
+    workspace = FakePublishStateWorkspace(
+        "LoadTest",
+        environment,
+        items_to_include=["loadtest.Environment"],
+    )
+
+    with pytest.raises(Exception, match="Publish failed for Environment 'LoadTest'"):
+        env_module._check_environment_publish_state(workspace)
+
+
+def test_environment_publish_state_applies_folder_exclusion():
+    """An Environment excluded by its folder path must not have its old publish state checked."""
+    environment = DummyItem("OldEnv", [])
+    environment.folder_path = "/legacy"
+    workspace = FakePublishStateWorkspace(
+        "OldEnv",
+        environment,
+        folder_path_exclude_regex=r"^/legacy",
+    )
+
+    env_module._check_environment_publish_state(workspace)
+
+    assert workspace.endpoint.calls == []
+
+
+def test_environment_publish_state_applies_folder_inclusion():
+    """An Environment outside the included folder must not have its publish state checked."""
+    environment = DummyItem("OtherEnv", [])
+    environment.folder_path = "/legacy"
+    workspace = FakePublishStateWorkspace(
+        "OtherEnv",
+        environment,
+        folder_path_to_include=["/current"],
+    )
+
+    env_module._check_environment_publish_state(workspace)
+
+    assert workspace.endpoint.calls == []

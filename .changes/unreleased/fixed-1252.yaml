@@ -1,0 +1,8 @@
+kind: fixed
+body: Reuse the publishing filters when checking Environment publish states.
+time: 2027-01-02T20:15:00+03:00
+custom:
+  Issue: 1252
+  Author: cigdemsehitoglu
+  AuthorLink: https://github.com/cigdemsehitoglu
+  IssueLink: https://github.com/microsoft/fabric-cicd/issues/1252
