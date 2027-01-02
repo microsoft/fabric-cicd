@@ -27,7 +27,7 @@ from fabric_cicd._common._exceptions import (
     ParsingError,
 )
 from fabric_cicd._common._fabric_endpoint import FabricEndpoint, handle_retry, iter_response_pages
-from fabric_cicd._common._file import walk_directory
+from fabric_cicd._common._file import File, walk_directory
 from fabric_cicd._common._item import Item
 from fabric_cicd._common._logging import log_header
 from fabric_cicd.constants import FeatureFlag, ItemType
@@ -616,7 +616,7 @@ class FabricWorkspace:
             }
 
     def _has_cross_workspace_report_override(
-        self, logical_id: str, item_obj: Optional[Item], file_obj: Optional[object]
+        self, logical_id: str, item_obj: Optional[Item], file_obj: Optional[File]
     ) -> bool:
         """
         Check whether a Report explicitly maps a referenced Semantic Model to another workspace.
@@ -678,7 +678,7 @@ class FabricWorkspace:
         return False
 
     def _replace_logical_ids(
-        self, raw_file: str, item_obj: Optional[Item] = None, file_obj: Optional[object] = None
+        self, raw_file: str, item_obj: Optional[Item] = None, file_obj: Optional[File] = None
     ) -> str:
         """
         Replaces logical IDs with deployed GUIDs in the raw file content.
